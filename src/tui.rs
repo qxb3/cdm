@@ -153,22 +153,23 @@ pub fn pick(
                 horizontal,
                 vertical: 1,
             });
-            let constraints = match ui.search_loc {
-                crate::config::SearchLoc::Top => [
+            let constraints = match ui.search_location {
+                crate::config::SearchLoc::Top => vec![
                     Constraint::Length(1), // prompt
                     Constraint::Min(0),    // tree
                     Constraint::Length(1), // status / help
                 ],
-                crate::config::SearchLoc::Bottom => [
+                crate::config::SearchLoc::Bottom => vec![
                     Constraint::Min(0),    // tree
                     Constraint::Length(1), // prompt
+                    Constraint::Length(1), // blank spacer above the status line
                     Constraint::Length(1), // status / help
                 ],
             };
             let chunks = Layout::vertical(constraints).split(area);
-            let (prompt_area, list_area, footer_area) = match ui.search_loc {
+            let (prompt_area, list_area, footer_area) = match ui.search_location {
                 crate::config::SearchLoc::Top => (chunks[0], chunks[1], chunks[2]),
-                crate::config::SearchLoc::Bottom => (chunks[1], chunks[0], chunks[2]),
+                crate::config::SearchLoc::Bottom => (chunks[1], chunks[0], chunks[3]),
             };
             state.page_height = list_area.height.max(1) as usize;
             draw_prompt(frame, prompt_area, &state, &rows, forest);

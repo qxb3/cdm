@@ -261,7 +261,8 @@ pub struct UiConfig {
     /// Extra horizontal margin in terminal cells, on top of the built-in
     /// 2-cell padding. 0 = flush to the usual padding.
     pub margin: u16,
-    pub search_loc: SearchLoc,
+    #[serde(default, alias = "search_loc")]
+    pub search_location: SearchLoc,
 }
 
 pub fn config_yaml_path() -> Result<PathBuf> {
@@ -470,11 +471,15 @@ mod tests {
         // Partial file: only the named fields change.
         let path = dir.join("cdm/config.yaml");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, "margin: 6\nsearch_loc: bottom\n").unwrap();
+        std::fs::write(&path, "margin: 6\nsearch_location: bottom\n").unwrap();
         let cfg = load_ui_config();
         assert_eq!(cfg.margin, 6);
-        assert_eq!(cfg.search_loc, SearchLoc::Bottom);
+        assert_eq!(cfg.search_location, SearchLoc::Bottom);
         assert_eq!(cfg.expand_behavior, ExpandBehavior::AllTheTime);
+
+        // The old key name still works as an alias.
+        std::fs::write(&path, "search_loc: bottom\n").unwrap();
+        assert_eq!(load_ui_config().search_location, SearchLoc::Bottom);
 
         std::fs::write(&path, "expand_behavior: expand_once_search\n").unwrap();
         assert_eq!(load_ui_config().expand_behavior, ExpandBehavior::OnceSearch);

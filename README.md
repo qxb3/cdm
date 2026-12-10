@@ -163,7 +163,7 @@ An invalid file warns and falls back to defaults instead of failing:
 ```yaml
 expand_behavior: expand_all_the_time # or expand_once_search | expand_current_only
 margin: 0                            # extra horizontal margin, in terminal cells
-search_loc: top                      # or bottom
+search_location: top                      # or bottom
 ```
 
 - `expand_behavior`: `expand_all_the_time` keeps the whole tree expanded
@@ -174,8 +174,10 @@ search_loc: top                      # or bottom
   every other branch stays collapsed (searching still expands to matches).
 - `margin`: extra cells of horizontal margin beyond the built-in 2-cell
   padding, pushing everything away from the screen edges.
-- `search_loc`: `top` puts the search prompt above the tree (default);
-  `bottom` puts it below the tree, just above the status line.
+- `search_location`: `top` puts the search prompt above the tree (default);
+  `bottom` puts it below the tree, with a blank line between the prompt
+  and the status line at the very bottom. (The old key name `search_loc`
+  is still accepted as an alias.)
 
 `cdm config` prints the file path and the values currently in effect.
 

@@ -288,7 +288,7 @@ fn cmd_config() -> Result<u8> {
     println!("{} ({state})", display_path(&path));
     println!("expand_behavior: {}", cfg.expand_behavior.as_str());
     println!("margin: {}", cfg.margin);
-    println!("search_loc: {}", cfg.search_loc.as_str());
+    println!("search_location: {}", cfg.search_location.as_str());
     Ok(0)
 }
 

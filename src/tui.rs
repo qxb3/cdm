@@ -15,7 +15,7 @@ use crossterm::terminal::{
 use crossterm::ExecutableCommand;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Alignment, Constraint, Layout, Margin, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Terminal;
@@ -291,26 +291,34 @@ fn draw_list(
         .enumerate()
         .skip(state.offset)
         .take(height.max(1))
-        .map(|(i, row)| row_line(row, i == state.selected))
+        .map(|(i, row)| row_line(row, i == state.selected, area.width as usize))
         .collect();
     frame.render_widget(Paragraph::new(lines), area);
 }
 
-fn row_line(row: &Row, selected: bool) -> Line<'static> {
+fn row_line(row: &Row, selected: bool, width: usize) -> Line<'static> {
     let dim = Style::default().add_modifier(Modifier::DIM);
-    let gutter = if selected {
-        Span::styled("❯ ", Style::default().add_modifier(Modifier::BOLD))
-    } else {
-        Span::raw("  ")
-    };
+    // The selection is a full-row background highlight, not a ❯ marker:
+    // every span of a selected row carries the same background, and the
+    // line is padded with it to the full width.
+    let highlight = Style::default().fg(Color::White).bg(Color::DarkGray);
     let base = if selected {
-        Style::default().add_modifier(Modifier::BOLD)
+        highlight
     } else if row.missing {
         dim
     } else {
         Style::default()
     };
-    let mut spans = vec![gutter, Span::styled(row.prefix.clone(), dim)];
+    let prefix_style = if selected {
+        Style::default().fg(Color::Gray).bg(Color::DarkGray)
+    } else {
+        dim
+    };
+    let gutter_style = if selected { highlight } else { Style::default() };
+    let mut spans = vec![
+        Span::styled("  ", gutter_style),
+        Span::styled(row.prefix.clone(), prefix_style),
+    ];
     // Highlight query matches inside the label (indices are char positions).
     let matched: HashSet<usize> = row.matched.iter().copied().collect();
     let mut run = String::new();
@@ -341,7 +349,18 @@ fn row_line(row: &Row, selected: bool) -> Line<'static> {
         spans.push(Span::styled(run, style));
     }
     if row.missing {
-        spans.push(Span::styled(" (missing)", dim));
+        let suffix_style = if selected {
+            Style::default().fg(Color::Gray).bg(Color::DarkGray)
+        } else {
+            dim
+        };
+        spans.push(Span::styled(" (missing)", suffix_style));
+    }
+    if selected {
+        let used: usize = spans.iter().map(|s| s.width()).sum();
+        if used < width {
+            spans.push(Span::styled(" ".repeat(width - used), highlight));
+        }
     }
     Line::from(spans)
 }
@@ -422,6 +441,31 @@ mod tests {
         let rows = vec![row("ab-one", &[0], 50), row("ab-two", &[0], 50)];
         state.reset_selection(&rows);
         assert_eq!(state.selected, 0);
+    }
+
+    #[test]
+    fn selected_row_is_highlighted_without_marker() {
+        let mut r = row("tarpi", &[0, 1], 100);
+        r.prefix = "└── ".to_string();
+        let line = row_line(&r, true, 40);
+        let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(!text.contains('❯'), "no cursor glyph on the selected row: {text:?}");
+        assert!(text.contains("tarpi"), "{text:?}");
+        assert_eq!(line.width(), 40, "highlight pads to full width");
+        assert!(
+            line.spans.iter().all(|s| s.style.bg == Some(Color::DarkGray)),
+            "every span carries the highlight background"
+        );
+        assert!(
+            line.spans
+                .iter()
+                .any(|s| s.style.add_modifier.contains(Modifier::UNDERLINED)),
+            "matched characters stay underlined on the highlight"
+        );
+
+        let plain = row_line(&r, false, 40);
+        assert!(plain.width() < 40, "unselected rows are not padded");
+        assert!(plain.spans.iter().all(|s| s.style.bg.is_none()));
     }
 
     #[test]

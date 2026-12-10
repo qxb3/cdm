@@ -303,13 +303,6 @@ fn row_line(row: &Row, selected: bool) -> Line<'static> {
     } else {
         Span::raw("  ")
     };
-    let fold = if row.collapsed {
-        "▸ "
-    } else if row.has_visible_children {
-        "▾ "
-    } else {
-        "  "
-    };
     let base = if selected {
         Style::default().add_modifier(Modifier::BOLD)
     } else if row.missing {
@@ -317,11 +310,7 @@ fn row_line(row: &Row, selected: bool) -> Line<'static> {
     } else {
         Style::default()
     };
-    let mut spans = vec![
-        gutter,
-        Span::styled(row.prefix.clone(), dim),
-        Span::styled(fold.to_string(), dim),
-    ];
+    let mut spans = vec![gutter, Span::styled(row.prefix.clone(), dim)];
     // Highlight query matches inside the label (indices are char positions).
     let matched: HashSet<usize> = row.matched.iter().copied().collect();
     let mut run = String::new();

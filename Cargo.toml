@@ -1,6 +1,6 @@
 [package]
 name = "cdm"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "A tiny directory picker: register roots with a depth, browse them as one merged tree, cd there."
 license = "MIT"

@@ -11,6 +11,18 @@ roots merge into a single tree instead of listing the same directory twice.
 
 ## Install
 
+Prebuilt binary (size-optimized, stripped — about 850 KB, 350 KB compressed)
+from [GitHub Releases](https://github.com/qxb3/cdm/releases):
+
+```sh
+tar -xJf cdm-<version>-x86_64.tar.xz
+install -Dm755 cdm ~/.local/bin/cdm
+```
+
+Arch Linux: `yay -S cdm-bin` (same prebuilt binary, packaged for Arch).
+
+Or build it yourself:
+
 ```sh
 cargo install --path .          # or: cargo build --release → target/release/cdm
 ```

@@ -1,0 +1,66 @@
+name: Release
+
+# Prebuilt, size-optimized binary attached to a GitHub Release.
+# Trigger by pushing a version tag (v0.1.0) or manually (workflow_dispatch).
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Determine version
+        id: ver
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="$(sed -n 's/^version *= *"\([^"]*\)"/\1/p' Cargo.toml | head -1)"
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Test
+        run: cargo test --release --locked
+
+      - name: Build release (optimized for size; see [profile.release])
+        run: cargo build --release --locked
+
+      - name: Package prebuilt binary
+        run: |
+          set -eu
+          mkdir -p dist
+          cp target/release/cdm dist/cdm
+          cp LICENSE dist/LICENSE
+          asset="cdm-${{ steps.ver.outputs.version }}-x86_64.tar.xz"
+          tar -cJf "$asset" -C dist cdm LICENSE
+          sha256sum "$asset" > "$asset.sha256"
+          ls -lh "$asset" "$asset.sha256"
+          echo "ASSET=$asset" >> "$GITHUB_ENV"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ASSET }}
+          path: |
+            ${{ env.ASSET }}
+            ${{ env.ASSET }}.sha256
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: ${{ steps.ver.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            ${{ env.ASSET }}
+            ${{ env.ASSET }}.sha256

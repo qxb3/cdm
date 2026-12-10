@@ -4,11 +4,11 @@ mod tui;
 
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand, ValueEnum};
-use config::{display_path, load, resolve, resolve_existing_dir, save};
+use config::{display_path, load, load_stats, resolve, resolve_existing_dir, save, save_stats};
 use std::collections::HashSet;
 use std::io::IsTerminal;
 use std::process::ExitCode;
-use tree::{all_paths, best_match, build_forest, flatten, scan};
+use tree::{best_match, build_forest, flatten, scan};
 
 #[derive(Parser)]
 #[command(
@@ -57,6 +57,8 @@ enum Command {
     },
     /// Drop registered roots whose directories no longer exist.
     Prune,
+    /// Show directories ranked by how often they've been picked.
+    Stats,
     /// Open paths.json in $VISUAL / $EDITOR.
     Edit,
     /// Print the best fuzzy-matching directory (for scripts).
@@ -103,6 +105,7 @@ fn run(cli: Cli) -> Result<u8> {
         Some(Command::Remove { dirs }) => cmd_remove(&dirs),
         Some(Command::List { flat, roots }) => cmd_list(flat, roots),
         Some(Command::Prune) => cmd_prune(),
+        Some(Command::Stats) => cmd_stats(),
         Some(Command::Edit) => cmd_edit(),
         Some(Command::Find { query }) => cmd_find(&query.join(" ")),
         Some(Command::Init { shell }) => {
@@ -188,10 +191,12 @@ fn cmd_list(flat: bool, roots_only: bool) -> Result<u8> {
     }
     let scan = scan(&config.roots);
     let forest = build_forest(&scan);
+    let stats = load_stats();
+    let rows = flatten(&forest, "", &HashSet::new(), &stats);
     if flat {
-        for path in all_paths(&forest) {
-            if !scan.missing.contains(&path) {
-                println!("{}", path.display());
+        for row in &rows {
+            if !row.missing {
+                println!("{}", row.path.display());
             }
         }
         return Ok(0);
@@ -200,7 +205,7 @@ fn cmd_list(flat: bool, roots_only: bool) -> Result<u8> {
         eprintln!("no roots configured — try: cdm add ~/Dev -d 2");
         return Ok(0);
     }
-    for row in flatten(&forest, "", &HashSet::new()) {
+    for row in &rows {
         let suffix = if row.missing { " (missing)" } else { "" };
         println!("{}{}{suffix}", row.prefix, row.label);
     }
@@ -225,6 +230,41 @@ fn cmd_prune() -> Result<u8> {
             println!("removed missing {}", display_path(path));
         }
         save(&config)?;
+    }
+    let mut stats = load_stats();
+    if stats.retain_existing() {
+        if let Err(err) = save_stats(&stats) {
+            eprintln!("cdm: warning: could not prune usage stats: {err}");
+        }
+    }
+    Ok(0)
+}
+
+/// Record one pick of `path` in stats.json. Failure only warns: ranking
+/// must never break the pick that earned it.
+fn record_use(path: &std::path::Path) {
+    let mut stats = load_stats();
+    stats.record(path);
+    if let Err(err) = save_stats(&stats) {
+        eprintln!("cdm: warning: could not save usage stats: {err}");
+    }
+}
+
+fn cmd_stats() -> Result<u8> {
+    let stats = load_stats();
+    if stats.counts.is_empty() {
+        eprintln!("no usage recorded yet — pick a directory with `cdm` and press enter");
+        return Ok(0);
+    }
+    let mut entries: Vec<_> = stats.counts.iter().collect();
+    entries.sort_by(|a, b| {
+        b.1.count
+            .cmp(&a.1.count)
+            .then_with(|| b.1.last_used.cmp(&a.1.last_used))
+            .then_with(|| a.0.cmp(b.0))
+    });
+    for (path, usage) in entries {
+        println!("{:>5}  {}", usage.count, display_path(path));
     }
     Ok(0)
 }
@@ -262,8 +302,10 @@ fn cmd_edit() -> Result<u8> {
 fn cmd_find(query: &str) -> Result<u8> {
     let config = load()?;
     let forest = build_forest(&scan(&config.roots));
-    match best_match(&forest, query) {
+    let stats = load_stats();
+    match best_match(&forest, query, &stats) {
         Some(path) => {
+            record_use(&path);
             println!("{}", path.display());
             Ok(0)
         }
@@ -275,18 +317,20 @@ fn pick(query: &[String]) -> Result<u8> {
     let config = load()?;
     let scan = scan(&config.roots);
     let forest = build_forest(&scan);
+    let stats = load_stats();
     if !std::io::stderr().is_terminal() {
         // No terminal to draw on: behave like `cdm list --flat` so the
         // command stays useful (and scriptable) in pipes and tests.
-        for path in all_paths(&forest) {
-            if !scan.missing.contains(&path) {
-                println!("{}", path.display());
+        for row in flatten(&forest, "", &HashSet::new(), &stats) {
+            if !row.missing {
+                println!("{}", row.path.display());
             }
         }
         return Ok(0);
     }
-    match tui::pick(&forest, &query.join(" "))? {
+    match tui::pick(&forest, &query.join(" "), &stats)? {
         Some(path) => {
+            record_use(&path);
             println!("{}", path.display());
             Ok(0)
         }

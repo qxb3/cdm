@@ -75,6 +75,7 @@ symlink is resolved and works as a root.
 | `cdm list --roots` | The configured roots with their depths |
 | `cdm remove <dir>…` | Unregister a root |
 | `cdm prune` | Drop roots whose directories no longer exist |
+| `cdm stats` | Show directories ranked by how often they've been picked |
 | `cdm edit` | Open the config in `$VISUAL` / `$EDITOR` (validated after) |
 | `cdm find <query>` | Print the best fuzzy match (for scripts) |
 | `cdm pick [query]` | The interactive picker, optionally pre-filtered |
@@ -88,7 +89,15 @@ scattered across ancestor segments (`…/suno-downloader/tampermonkey`) don't
 count. Only when nothing matches by name does it fall back to the whole
 relative path, and a query containing `/` (`projects/cdm`) always matches the
 path. The selection lands on the best-scoring match, and the counter shows
-direct matches rather than visible rows. `↑`/`↓` or `Ctrl-N`/`Ctrl-P`
+direct matches rather than visible rows.
+
+Every pick (Enter in the picker, or a successful `cdm find`) is counted in
+`stats.json` (see [Config](#config)). Frequently picked directories rank
+first when browsing — siblings sort by pick count, then recency — and while
+searching, frequency adds a logarithmically-scaled bonus to the match score,
+so your usual `alp…` directory beats an equally good textual match you've
+never opened. The status line shows `used ×N` for the highlighted row.
+`↑`/`↓` or `Ctrl-N`/`Ctrl-P`
 move, `←`/`→` fold/unfold the tree, `PgUp`/`PgDn`/`Home`/`End` jump,
 `Enter` cd's there, `Esc`/`Ctrl-C` cancels (exit code 130, nothing printed).
 
@@ -128,6 +137,23 @@ After that, bare `cdm` picks and cds; `cdm add …` etc. still call the binary.
 Paths are stored absolute and canonicalized. Writes are atomic (temp file +
 rename). A malformed config is reported as an error and left untouched —
 fix it with `cdm edit` or delete it.
+
+Usage counts live next to it in `$XDG_CONFIG_HOME/cdm/stats.json`, written
+whenever a directory is picked:
+
+```json
+{
+  "version": 1,
+  "counts": {
+    "/home/you/Dev/projects/tarpi": { "count": 12, "last_used": 1765276800 }
+  }
+}
+```
+
+(`last_used` is a Unix timestamp.) A corrupt `stats.json` only loses the
+ranking — `cdm` warns and starts fresh rather than failing. `cdm prune`
+drops counts for directories that no longer exist; delete the file to
+reset all ranking.
 
 ## How the tree is built
 

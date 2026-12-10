@@ -6,6 +6,7 @@
 //! from `cdm init`) receives nothing but the path — and nothing at all when
 //! the user cancels.
 
+use crate::config::Stats;
 use crate::tree::{flatten, Node, Row};
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
@@ -45,8 +46,8 @@ struct State {
 }
 
 impl State {
-    fn rows(&self, forest: &[Node]) -> Vec<Row> {
-        flatten(forest, &self.query, &self.collapsed)
+    fn rows(&self, forest: &[Node], stats: &Stats) -> Vec<Row> {
+        flatten(forest, &self.query, &self.collapsed, stats)
     }
 
     fn reset_selection(&mut self, rows: &[Row]) {
@@ -104,7 +105,7 @@ fn parent_index(rows: &[Row], index: usize) -> Option<usize> {
 }
 
 /// Run the picker. `Ok(None)` means the user cancelled.
-pub fn pick(forest: &[Node], initial_query: &str) -> Result<Option<PathBuf>> {
+pub fn pick(forest: &[Node], initial_query: &str, stats: &Stats) -> Result<Option<PathBuf>> {
     let mut state = State {
         query: initial_query.to_string(),
         collapsed: HashSet::new(),
@@ -112,7 +113,7 @@ pub fn pick(forest: &[Node], initial_query: &str) -> Result<Option<PathBuf>> {
         offset: 0,
         page_height: 10,
     };
-    state.reset_selection(&state.rows(forest));
+    state.reset_selection(&state.rows(forest, stats));
 
     enable_raw_mode()?;
     let _guard = RestoreOnDrop;
@@ -122,7 +123,7 @@ pub fn pick(forest: &[Node], initial_query: &str) -> Result<Option<PathBuf>> {
     terminal.clear()?;
 
     loop {
-        let rows = state.rows(forest);
+        let rows = state.rows(forest, stats);
         terminal.draw(|frame| {
             let area = frame.area().inner(Margin {
                 horizontal: 2,
@@ -137,7 +138,7 @@ pub fn pick(forest: &[Node], initial_query: &str) -> Result<Option<PathBuf>> {
             state.page_height = chunks[1].height.max(1) as usize;
             draw_prompt(frame, chunks[0], &state, &rows, forest);
             draw_list(frame, chunks[1], &mut state, &rows, forest);
-            draw_footer(frame, chunks[2], &state, &rows);
+            draw_footer(frame, chunks[2], &state, &rows, stats);
         })?;
 
         let Event::Key(key) = event::read()? else {
@@ -146,7 +147,7 @@ pub fn pick(forest: &[Node], initial_query: &str) -> Result<Option<PathBuf>> {
         if key.kind != KeyEventKind::Press {
             continue;
         }
-        let rows = state.rows(forest);
+        let rows = state.rows(forest, stats);
         match key.code {
             KeyCode::Enter => {
                 if let Some(row) = rows.get(state.selected) {
@@ -197,7 +198,7 @@ pub fn pick(forest: &[Node], initial_query: &str) -> Result<Option<PathBuf>> {
             }
             KeyCode::Backspace => {
                 state.query.pop();
-                state.reset_selection(&state.rows(forest));
+                state.reset_selection(&state.rows(forest, stats));
             }
             KeyCode::Char(ch)
                 if !key
@@ -205,7 +206,7 @@ pub fn pick(forest: &[Node], initial_query: &str) -> Result<Option<PathBuf>> {
                     .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
             {
                 state.query.push(ch);
-                state.reset_selection(&state.rows(forest));
+                state.reset_selection(&state.rows(forest, stats));
             }
             _ => {}
         }
@@ -366,7 +367,7 @@ fn row_line(row: &Row, selected: bool, width: usize) -> Line<'static> {
     Line::from(spans)
 }
 
-fn draw_footer(frame: &mut ratatui::Frame, area: Rect, state: &State, rows: &[Row]) {
+fn draw_footer(frame: &mut ratatui::Frame, area: Rect, state: &State, rows: &[Row], stats: &Stats) {
     let dim = Style::default().add_modifier(Modifier::DIM);
     let chunks =
         Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)]).split(area);
@@ -375,6 +376,10 @@ fn draw_footer(frame: &mut ratatui::Frame, area: Rect, state: &State, rows: &[Ro
             let mut text = row.display.clone();
             if let Some(depth) = row.explicit_depth {
                 text.push_str(&format!("  ·  root, depth {depth}"));
+            }
+            let used = stats.count(&row.path);
+            if used > 0 {
+                text.push_str(&format!("  ·  used ×{used}"));
             }
             if row.missing {
                 text.push_str("  ·  missing — run `cdm prune`");

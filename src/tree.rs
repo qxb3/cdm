@@ -6,7 +6,7 @@
 //! `~/Dev/projects/cdm` at depth 2 is just one tree, with the deeper root
 //! extending the subtree beyond the shallower root's reach.
 
-use crate::config::{display_path, Root};
+use crate::config::{display_path, Root, Stats};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -348,19 +348,58 @@ fn subtree_visible(
     })
 }
 
+/// Bonus added to a fuzzy match score for a frequently picked directory.
+/// Logarithmic, so the first few picks matter most and no amount of history
+/// can overwhelm a clearly better textual match: 1 pick ≈ +6, 10 ≈ +24,
+/// 100 ≈ +46 (a single matched character is worth 16).
+pub fn frequency_bonus(count: u64) -> i64 {
+    ((count as f64).ln_1p() * 10.0) as i64
+}
+
+/// The strongest usage signal in a subtree: (count, last_used). Used to
+/// rank top-level roots by how much they're actually used.
+fn subtree_usage(node: &Node, stats: &Stats) -> (u64, u64) {
+    let own = (stats.count(&node.path), stats.last_used(&node.path));
+    node.children
+        .values()
+        .map(|c| subtree_usage(c, stats))
+        .max()
+        .map_or(own, |best| own.max(best))
+}
+
 /// Flatten the forest to the rows a tree view would show: pruned to matches
 /// (plus their ancestors) while searching, and honoring collapsed nodes
 /// otherwise. A non-empty query expands everything it needs.
-pub fn flatten(forest: &[Node], query: &str, collapsed: &HashSet<PathBuf>) -> Vec<Row> {
+///
+/// With no query, siblings are ranked by frequency (most picked first,
+/// then most recently picked, then alphabetical) and top-level roots by
+/// the strongest usage anywhere in their subtree. While searching the
+/// tree stays alphabetical, but each direct match's score gains a
+/// [`frequency_bonus`] so history breaks ties between textual matches.
+pub fn flatten(
+    forest: &[Node],
+    query: &str,
+    collapsed: &HashSet<PathBuf>,
+    stats: &Stats,
+) -> Vec<Row> {
     let mode = match_mode(forest, query);
     let mut rows = Vec::new();
-    for (i, node) in forest.iter().enumerate() {
+    let mut tops: Vec<&Node> = forest.iter().collect();
+    if query.is_empty() {
+        tops.sort_by(|a, b| {
+            subtree_usage(b, stats)
+                .cmp(&subtree_usage(a, stats))
+                .then_with(|| a.path.cmp(&b.path))
+        });
+    }
+    let last_top = tops.len().saturating_sub(1);
+    for (i, node) in tops.iter().enumerate() {
         let search_text = search_base(&node.label);
         if subtree_visible(mode, node, true, query, &search_text, 0) {
             walk(
                 node,
                 "",
-                i + 1 == forest.len(),
+                i == last_top,
                 true,
                 0,
                 query,
@@ -369,6 +408,7 @@ pub fn flatten(forest: &[Node], query: &str, collapsed: &HashSet<PathBuf>) -> Ve
                 0,
                 &mut rows,
                 mode,
+                stats,
             );
         }
     }
@@ -388,6 +428,7 @@ fn walk(
     label_start: usize,
     rows: &mut Vec<Row>,
     mode: MatchMode,
+    stats: &Stats,
 ) {
     let prefix = if is_top {
         String::new()
@@ -397,7 +438,7 @@ fn walk(
         format!("{ancestor_prefix}├── ")
     };
     let is_collapsed = query.is_empty() && collapsed.contains(&node.path);
-    let visible_children: Vec<&Node> = if is_collapsed {
+    let mut visible_children: Vec<&Node> = if is_collapsed {
         Vec::new()
     } else {
         node.children
@@ -409,11 +450,22 @@ fn walk(
             })
             .collect()
     };
+    if query.is_empty() {
+        // Rank siblings by usage: most picked first, then most recent.
+        // The sort is stable, so unused siblings keep alphabetical order.
+        visible_children.sort_by(|a, b| {
+            let ka = (stats.count(&a.path), stats.last_used(&a.path));
+            let kb = (stats.count(&b.path), stats.last_used(&b.path));
+            kb.cmp(&ka)
+        });
+    }
     let display = display_path(&node.path);
     let (matched, score) = if query.is_empty() {
         (Vec::new(), 0)
     } else {
-        direct_in_mode(mode, query, node, is_top, search_text, label_start).unwrap_or_default()
+        direct_in_mode(mode, query, node, is_top, search_text, label_start)
+            .map(|(indices, score)| (indices, score + frequency_bonus(stats.count(&node.path))))
+            .unwrap_or_default()
     };
     rows.push(Row {
         path: node.path.clone(),
@@ -451,6 +503,7 @@ fn walk(
             child_start,
             rows,
             mode,
+            stats,
         );
     }
 }
@@ -500,13 +553,14 @@ fn score_indices(text_chars: &[char], indices: &[usize]) -> i64 {
 }
 
 /// Best fuzzy match over every included path, using the same matching rules
-/// as tree filtering ([`MatchMode`]). Missing roots are skipped.
-/// Ties go to the shorter path.
-pub fn best_match(forest: &[Node], query: &str) -> Option<PathBuf> {
+/// as tree filtering ([`MatchMode`]) plus a [`frequency_bonus`] per pick.
+/// Missing roots are skipped. Ties go to the shorter path.
+pub fn best_match(forest: &[Node], query: &str, stats: &Stats) -> Option<PathBuf> {
     if query.is_empty() {
         return None;
     }
     let mode = match_mode(forest, query);
+    #[allow(clippy::too_many_arguments)]
     fn consider(
         mode: MatchMode,
         node: &Node,
@@ -514,12 +568,14 @@ pub fn best_match(forest: &[Node], query: &str) -> Option<PathBuf> {
         search_text: &str,
         label_start: usize,
         query: &str,
+        stats: &Stats,
         best: &mut Option<(i64, usize, PathBuf)>,
     ) {
         if !node.missing {
             if let Some((_, score)) =
                 direct_in_mode(mode, query, node, is_top, search_text, label_start)
             {
+                let score = score + frequency_bonus(stats.count(&node.path));
                 let len = node.path.components().count();
                 let better = match best {
                     None => true,
@@ -535,7 +591,16 @@ pub fn best_match(forest: &[Node], query: &str) -> Option<PathBuf> {
         for child in node.children.values() {
             let child_text = child_search(search_text, &child.label);
             let child_start = child_text.chars().count() - child.label.chars().count();
-            consider(mode, child, false, &child_text, child_start, query, best);
+            consider(
+                mode,
+                child,
+                false,
+                &child_text,
+                child_start,
+                query,
+                stats,
+                best,
+            );
         }
     }
     let mut best = None;
@@ -547,6 +612,7 @@ pub fn best_match(forest: &[Node], query: &str) -> Option<PathBuf> {
             &search_base(&node.label),
             0,
             query,
+            stats,
             &mut best,
         );
     }
@@ -621,7 +687,7 @@ mod tests {
         let forest = build_forest(&scan);
         assert_eq!(forest.len(), 1, "one top-level node, not two");
         assert_eq!(forest[0].path, dev);
-        let rows = flatten(&forest, "", &HashSet::new());
+        let rows = flatten(&forest, "", &HashSet::new(), &Stats::default());
         // cdm/src appears even though it is below Dev's depth of 1.
         assert!(labels(&rows).iter().any(|l| l == "src"));
         assert!(rows.iter().any(|r| r.path == dev.join("projects/cdm/src")));
@@ -679,7 +745,7 @@ mod tests {
             depth: 2,
         }]);
         let forest = build_forest(&scan);
-        let rows = flatten(&forest, "", &HashSet::new());
+        let rows = flatten(&forest, "", &HashSet::new(), &Stats::default());
         assert_eq!(rows.len(), 1);
         assert!(rows[0].missing);
         let _ = std::fs::remove_dir_all(&base);
@@ -698,7 +764,7 @@ mod tests {
             depth: 3,
         }]);
         let forest = build_forest(&scan);
-        let rows = flatten(&forest, "cdm", &HashSet::new());
+        let rows = flatten(&forest, "cdm", &HashSet::new(), &Stats::default());
         let paths: Vec<&Path> = rows.iter().map(|r| r.path.as_path()).collect();
         assert!(paths.contains(&base.join("Dev/projects/cdm").as_path()));
         assert!(paths.contains(&base.join("Dev/projects").as_path()));
@@ -718,7 +784,7 @@ mod tests {
         let forest = build_forest(&scan);
         let mut collapsed = HashSet::new();
         collapsed.insert(base.join("Dev/projects"));
-        let rows = flatten(&forest, "", &collapsed);
+        let rows = flatten(&forest, "", &collapsed, &Stats::default());
         assert!(!labels(&rows).iter().any(|l| l == "cdm"));
         let projects = rows.iter().find(|r| r.label == "projects").unwrap();
         assert!(projects.collapsed);
@@ -745,7 +811,7 @@ mod tests {
             depth: 3,
         }]);
         let forest = build_forest(&scan);
-        let rows = flatten(&forest, "tarp", &HashSet::new());
+        let rows = flatten(&forest, "tarp", &HashSet::new(), &Stats::default());
         let paths: Vec<PathBuf> = rows.iter().map(|r| r.path.clone()).collect();
         assert_eq!(
             paths,
@@ -761,7 +827,7 @@ mod tests {
         assert!(tarpi.score > 0);
         assert!(rows[..2].iter().all(|r| r.matched.is_empty()));
         assert_eq!(
-            best_match(&forest, "tarp"),
+            best_match(&forest, "tarp", &Stats::default()),
             Some(base.join("Dev/projects/tarpi"))
         );
         let _ = std::fs::remove_dir_all(&base);
@@ -777,17 +843,84 @@ mod tests {
         }]);
         let forest = build_forest(&scan);
         // Explicit path query.
-        let rows = flatten(&forest, "projects/cdm", &HashSet::new());
+        let rows = flatten(&forest, "projects/cdm", &HashSet::new(), &Stats::default());
         assert!(rows.iter().any(|r| r.path == base.join("Dev/projects/cdm")));
         assert!(!rows
             .iter()
             .any(|r| r.path == base.join("Dev/projects/other")));
         // No basename matches "projcdm", so the path fallback kicks in.
-        let rows = flatten(&forest, "projcdm", &HashSet::new());
+        let rows = flatten(&forest, "projcdm", &HashSet::new(), &Stats::default());
         assert!(
             rows.iter().any(|r| r.path == base.join("Dev/projects/cdm")),
             "cross-segment fallback should find cdm: {rows:?}"
         );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn frequency_ranks_siblings_when_browsing() {
+        let base = temp_project("rankbrowse");
+        mkdirs(&base, &["Dev/aaa", "Dev/bbb", "Dev/ccc"]);
+        let scan = scan(&[Root {
+            path: base.join("Dev"),
+            depth: 1,
+        }]);
+        let forest = build_forest(&scan);
+
+        // No history: alphabetical.
+        let rows = flatten(&forest, "", &HashSet::new(), &Stats::default());
+        let names: Vec<&str> = rows.iter().skip(1).map(|r| r.label.as_str()).collect();
+        assert_eq!(names, vec!["aaa", "bbb", "ccc"]);
+
+        // bbb picked often, ccc once: they float above aaa.
+        let mut stats = Stats::new();
+        for _ in 0..5 {
+            stats.record_at(&base.join("Dev/bbb"), 100);
+        }
+        stats.record_at(&base.join("Dev/ccc"), 200);
+        let rows = flatten(&forest, "", &HashSet::new(), &stats);
+        let names: Vec<&str> = rows.iter().skip(1).map(|r| r.label.as_str()).collect();
+        assert_eq!(names, vec!["bbb", "ccc", "aaa"]);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn frequency_breaks_search_ties() {
+        let base = temp_project("ranksearch");
+        mkdirs(&base, &["Dev/alpha", "Dev/alpine"]);
+        let scan = scan(&[Root {
+            path: base.join("Dev"),
+            depth: 1,
+        }]);
+        let forest = build_forest(&scan);
+
+        // Equal textual matches for "alp": alphabetical/first wins plain,
+        // but a frequently picked alpine outscores alpha.
+        assert_eq!(
+            best_match(&forest, "alp", &Stats::default()),
+            Some(base.join("Dev/alpha"))
+        );
+        let mut stats = Stats::new();
+        for _ in 0..20 {
+            stats.record_at(&base.join("Dev/alpine"), 100);
+        }
+        assert_eq!(
+            best_match(&forest, "alp", &stats),
+            Some(base.join("Dev/alpine"))
+        );
+        let rows = flatten(&forest, "alp", &HashSet::new(), &stats);
+        let alpine = rows.iter().find(|r| r.label == "alpine").unwrap();
+        let alpha = rows.iter().find(|r| r.label == "alpha").unwrap();
+        assert!(
+            alpine.score > alpha.score,
+            "{} !> {}",
+            alpine.score,
+            alpha.score
+        );
+        // Bonus is logarithmic and bounded well below a character match.
+        assert_eq!(frequency_bonus(0), 0);
+        assert!(frequency_bonus(1) > 0);
+        assert!(frequency_bonus(100) < 16 * 4);
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -822,8 +955,11 @@ mod tests {
             depth: 1,
         }]);
         let forest = build_forest(&scan);
-        assert_eq!(best_match(&forest, "cdm"), Some(base.join("cdm")));
-        assert_eq!(best_match(&forest, "zzz"), None);
+        assert_eq!(
+            best_match(&forest, "cdm", &Stats::default()),
+            Some(base.join("cdm"))
+        );
+        assert_eq!(best_match(&forest, "zzz", &Stats::default()), None);
         let _ = std::fs::remove_dir_all(&base);
     }
 }

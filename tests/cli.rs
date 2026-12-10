@@ -212,6 +212,58 @@ fn malformed_config_is_an_error_not_a_wipe() {
 }
 
 #[test]
+fn find_records_frequency_in_stats_json() {
+    let sb = Sandbox::new("freq");
+    sb.stdout(&["add", "~/Dev", "-d", "2"]);
+    sb.stdout(&["find", "cdm"]);
+    sb.stdout(&["find", "cdm"]);
+
+    let stats_path = sb.config_home.join("cdm/stats.json");
+    let text = std::fs::read_to_string(&stats_path).expect("stats.json should exist");
+    let stats: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let cdm = std::fs::canonicalize(sb.home.join("Dev/projects/cdm"))
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(stats["counts"][&cdm]["count"], 2, "{text}");
+    assert!(stats["counts"][&cdm]["last_used"].as_u64().unwrap_or(0) > 0);
+
+    let out = sb.stdout(&["stats"]);
+    assert!(out.contains("projects/cdm"), "{out}");
+    assert!(out.contains('2'), "{out}");
+}
+
+#[test]
+fn list_is_ranked_by_frequency() {
+    let sb = Sandbox::new("ranked");
+    sb.stdout(&["add", "~/Dev", "-d", "1"]);
+    // Hand-seed history: tests/ picked 9 times, projects/ never.
+    let tests = std::fs::canonicalize(sb.home.join("Dev/tests"))
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let stats_path = sb.config_home.join("cdm/stats.json");
+    std::fs::create_dir_all(stats_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &stats_path,
+        serde_json::json!({
+            "version": 1,
+            "counts": { tests: { "count": 9, "last_used": 123 } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let list = sb.stdout(&["list"]);
+    let tests_pos = list.find("tests").expect("tests in list");
+    let projects_pos = list.find("projects").expect("projects in list");
+    assert!(
+        tests_pos < projects_pos,
+        "frequent dir ranks first:\n{list}"
+    );
+}
+
+#[test]
 fn init_prints_shell_functions() {
     let sb = Sandbox::new("init");
     let bash = sb.stdout(&["init", "bash"]);

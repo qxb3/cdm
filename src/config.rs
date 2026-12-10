@@ -58,7 +58,8 @@ pub fn config_dir() -> Result<PathBuf> {
             return Ok(path.join("cdm"));
         }
     }
-    let home = std::env::var_os("HOME").context("$HOME is not set and XDG_CONFIG_HOME is not absolute")?;
+    let home =
+        std::env::var_os("HOME").context("$HOME is not set and XDG_CONFIG_HOME is not absolute")?;
     Ok(PathBuf::from(home).join(".config").join("cdm"))
 }
 
@@ -85,16 +86,13 @@ pub fn load() -> Result<Config> {
 /// Write atomically: a temp file in the same directory, then rename over.
 pub fn save(config: &Config) -> Result<()> {
     let dir = config_dir()?;
-    std::fs::create_dir_all(&dir)
-        .with_context(|| format!("could not create {}", dir.display()))?;
+    std::fs::create_dir_all(&dir).with_context(|| format!("could not create {}", dir.display()))?;
     let path = dir.join("paths.json");
     let mut text = serde_json::to_string_pretty(config)?;
     text.push('\n');
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, text)
-        .with_context(|| format!("could not write {}", tmp.display()))?;
-    std::fs::rename(&tmp, &path)
-        .with_context(|| format!("could not write {}", path.display()))?;
+    std::fs::write(&tmp, text).with_context(|| format!("could not write {}", tmp.display()))?;
+    std::fs::rename(&tmp, &path).with_context(|| format!("could not write {}", path.display()))?;
     Ok(())
 }
 
@@ -152,8 +150,8 @@ pub fn resolve_existing_dir(input: &str) -> Result<PathBuf> {
             .context("could not determine the current directory")?
             .join(expanded)
     };
-    let canonical = std::fs::canonicalize(&absolute)
-        .with_context(|| format!("no such directory: {input}"))?;
+    let canonical =
+        std::fs::canonicalize(&absolute).with_context(|| format!("no such directory: {input}"))?;
     if !canonical.is_dir() {
         bail!("not a directory: {input}");
     }
@@ -229,7 +227,10 @@ mod tests {
         let _guard = HOME_LOCK.lock().unwrap();
         let previous = std::env::var_os("HOME");
         std::env::set_var("HOME", "/home/someone");
-        assert_eq!(expand_tilde("~/Dev").unwrap(), PathBuf::from("/home/someone/Dev"));
+        assert_eq!(
+            expand_tilde("~/Dev").unwrap(),
+            PathBuf::from("/home/someone/Dev")
+        );
         assert_eq!(expand_tilde("~").unwrap(), PathBuf::from("/home/someone"));
         assert!(expand_tilde("~root/x").is_err());
         match previous {

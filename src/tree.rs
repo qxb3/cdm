@@ -13,8 +13,7 @@ use std::path::{Path, PathBuf};
 /// Directory names never descended into (hidden ones included). An explicit
 /// root is always shown itself; this only prunes what is found *below* it.
 fn is_pruned(name: &str) -> bool {
-    name.starts_with('.')
-        || matches!(name, "node_modules" | "target" | "__pycache__")
+    name.starts_with('.') || matches!(name, "node_modules" | "target" | "__pycache__")
 }
 
 #[derive(Debug, Default)]
@@ -227,7 +226,9 @@ fn match_mode(forest: &[Node], query: &str) -> MatchMode {
         if forward_alignment(query, &own).is_some() {
             return true;
         }
-        node.children.values().any(|c| any_basename_q(c, false, query))
+        node.children
+            .values()
+            .any(|c| any_basename_q(c, false, query))
     }
     if forest.iter().any(|n| any_basename_q(n, true, query)) {
         MatchMode::Basename
@@ -301,7 +302,9 @@ fn direct_in_mode(
                     .into_iter()
                     .filter_map(|i| {
                         let li = i as i64 + delta;
-                        usize::try_from(li).ok().filter(|&li| li < node.label.chars().count())
+                        usize::try_from(li)
+                            .ok()
+                            .filter(|&li| li < node.label.chars().count())
                     })
                     .collect();
                 return Some((label_indices, score));
@@ -313,7 +316,10 @@ fn direct_in_mode(
             let text_chars: Vec<char> = display.chars().collect();
             let score = score_indices(&text_chars, &indices);
             Some((
-                indices.into_iter().map(|i| i - display_label_start).collect(),
+                indices
+                    .into_iter()
+                    .map(|i| i - display_label_start)
+                    .collect(),
                 score,
             ))
         }
@@ -469,7 +475,11 @@ fn score_indices(text_chars: &[char], indices: &[usize]) -> i64 {
     let mut prev_matched: Option<usize> = None;
     for &i in indices {
         score += 16;
-        let prev_char = if i == 0 { None } else { Some(text_chars[i - 1]) };
+        let prev_char = if i == 0 {
+            None
+        } else {
+            Some(text_chars[i - 1])
+        };
         let boundary = i == 0
             || matches!(prev_char, Some('/' | '-' | '_' | '.' | ' '))
             || (prev_char.map(|p| p.is_lowercase()).unwrap_or(false)
@@ -530,7 +540,15 @@ pub fn best_match(forest: &[Node], query: &str) -> Option<PathBuf> {
     }
     let mut best = None;
     for node in forest {
-        consider(mode, node, true, &search_base(&node.label), 0, query, &mut best);
+        consider(
+            mode,
+            node,
+            true,
+            &search_base(&node.label),
+            0,
+            query,
+            &mut best,
+        );
     }
     best.map(|(_, _, path)| path)
 }
@@ -562,7 +580,10 @@ mod tests {
         mkdirs(&base, &["a/b/c", "a/b2"]);
         std::fs::write(base.join("a/file"), "x").unwrap();
 
-        let scan0 = scan(&[Root { path: base.clone(), depth: 0 }]);
+        let scan0 = scan(&[Root {
+            path: base.clone(),
+            depth: 0,
+        }]);
         assert_eq!(scan0.included.len(), 1);
 
         let scan1 = scan(&[Root {
@@ -581,11 +602,17 @@ mod tests {
     #[test]
     fn overlapping_roots_merge_into_one_tree() {
         let base = temp_project("merge");
-        mkdirs(&base, &["Dev/projects/cdm/src", "Dev/projects/other", "Dev/tests"]);
+        mkdirs(
+            &base,
+            &["Dev/projects/cdm/src", "Dev/projects/other", "Dev/tests"],
+        );
         let dev = base.join("Dev");
         // ~/Dev depth 1, plus a deeper explicit root inside it.
         let scan = scan(&[
-            Root { path: dev.clone(), depth: 1 },
+            Root {
+                path: dev.clone(),
+                depth: 1,
+            },
             Root {
                 path: dev.join("projects/cdm"),
                 depth: 1,
@@ -603,7 +630,10 @@ mod tests {
         assert_eq!(cdm.explicit_depth, Some(1));
         assert_eq!(rows[0].explicit_depth, Some(1));
         assert_eq!(
-            rows.iter().find(|r| r.label == "projects").unwrap().explicit_depth,
+            rows.iter()
+                .find(|r| r.label == "projects")
+                .unwrap()
+                .explicit_depth,
             None
         );
         let _ = std::fs::remove_dir_all(&base);
@@ -612,7 +642,16 @@ mod tests {
     #[test]
     fn hidden_and_noise_dirs_are_pruned_below_root() {
         let base = temp_project("prune");
-        mkdirs(&base, &["proj/.git", "proj/.hidden", "proj/node_modules/x", "proj/target", "proj/visible"]);
+        mkdirs(
+            &base,
+            &[
+                "proj/.git",
+                "proj/.hidden",
+                "proj/node_modules/x",
+                "proj/target",
+                "proj/visible",
+            ],
+        );
         let scan = scan(&[Root {
             path: base.join("proj"),
             depth: 2,
@@ -635,7 +674,10 @@ mod tests {
     fn missing_root_is_shown_but_flagged() {
         let base = temp_project("missing");
         let gone = base.join("gone");
-        let scan = scan(&[Root { path: gone.clone(), depth: 2 }]);
+        let scan = scan(&[Root {
+            path: gone.clone(),
+            depth: 2,
+        }]);
         let forest = build_forest(&scan);
         let rows = flatten(&forest, "", &HashSet::new());
         assert_eq!(rows.len(), 1);
@@ -646,9 +688,15 @@ mod tests {
     #[test]
     fn query_keeps_matches_and_ancestors_only() {
         let base = temp_project("query");
-        mkdirs(&base, &["Dev/projects/cdm", "Dev/projects/other", "Dev/tests"]);
+        mkdirs(
+            &base,
+            &["Dev/projects/cdm", "Dev/projects/other", "Dev/tests"],
+        );
         // Root above the shared prefix so the tree has real ancestors.
-        let scan = scan(&[Root { path: base.clone(), depth: 3 }]);
+        let scan = scan(&[Root {
+            path: base.clone(),
+            depth: 3,
+        }]);
         let forest = build_forest(&scan);
         let rows = flatten(&forest, "cdm", &HashSet::new());
         let paths: Vec<&Path> = rows.iter().map(|r| r.path.as_path()).collect();
@@ -731,7 +779,9 @@ mod tests {
         // Explicit path query.
         let rows = flatten(&forest, "projects/cdm", &HashSet::new());
         assert!(rows.iter().any(|r| r.path == base.join("Dev/projects/cdm")));
-        assert!(!rows.iter().any(|r| r.path == base.join("Dev/projects/other")));
+        assert!(!rows
+            .iter()
+            .any(|r| r.path == base.join("Dev/projects/other")));
         // No basename matches "projcdm", so the path fallback kicks in.
         let rows = flatten(&forest, "projcdm", &HashSet::new());
         assert!(
@@ -758,14 +808,19 @@ mod tests {
         let boundary = direct_match("cd", "~/cd", 2).unwrap();
         let scattered_text: Vec<char> = "~/cxxxxxd".chars().collect();
         let scattered = direct_match("cd", "~/cxxxxxd", 2).unwrap();
-        assert!(score_indices(&boundary_text, &boundary) > score_indices(&scattered_text, &scattered));
+        assert!(
+            score_indices(&boundary_text, &boundary) > score_indices(&scattered_text, &scattered)
+        );
     }
 
     #[test]
     fn best_match_prefers_boundary_hit() {
         let base = temp_project("best");
         mkdirs(&base, &["ccc", "cdm"]);
-        let scan = scan(&[Root { path: base.clone(), depth: 1 }]);
+        let scan = scan(&[Root {
+            path: base.clone(),
+            depth: 1,
+        }]);
         let forest = build_forest(&scan);
         assert_eq!(best_match(&forest, "cdm"), Some(base.join("cdm")));
         assert_eq!(best_match(&forest, "zzz"), None);

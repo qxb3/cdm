@@ -7,8 +7,8 @@ use clap::{Parser, Subcommand, ValueEnum};
 use config::{display_path, load, resolve, resolve_existing_dir, save};
 use std::collections::HashSet;
 use std::io::IsTerminal;
-use tree::{all_paths, best_match, build_forest, flatten, scan};
 use std::process::ExitCode;
+use tree::{all_paths, best_match, build_forest, flatten, scan};
 
 #[derive(Parser)]
 #[command(
@@ -178,7 +178,11 @@ fn cmd_list(flat: bool, roots_only: bool) -> Result<u8> {
             } else {
                 " (missing)".to_string()
             };
-            println!("{} (depth {}){suffix}", display_path(&root.path), root.depth);
+            println!(
+                "{} (depth {}){suffix}",
+                display_path(&root.path),
+                root.depth
+            );
         }
         return Ok(0);
     }
@@ -233,7 +237,11 @@ fn cmd_edit() -> Result<u8> {
     let editor = std::env::var("VISUAL")
         .ok()
         .filter(|v| !v.trim().is_empty())
-        .or_else(|| std::env::var("EDITOR").ok().filter(|v| !v.trim().is_empty()))
+        .or_else(|| {
+            std::env::var("EDITOR")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+        })
         .unwrap_or_else(|| "vi".to_string());
     let mut parts = editor.split_whitespace();
     let program = parts.next().unwrap_or("vi");
@@ -288,7 +296,8 @@ fn pick(query: &[String]) -> Result<u8> {
 
 fn shell_function(shell: Shell) -> &'static str {
     match shell {
-        Shell::Bash | Shell::Zsh => "\
+        Shell::Bash | Shell::Zsh => {
+            "\
 # cdm: bare `cdm` picks a directory and cds there; with arguments it is the binary.
 cdm() {
     if [ \"$#\" -gt 0 ]; then
@@ -299,8 +308,10 @@ cdm() {
     dir=$(command cdm) || return $?
     [ -n \"$dir\" ] && cd -- \"$dir\"
 }
-",
-        Shell::Fish => "\
+"
+        }
+        Shell::Fish => {
+            "\
 # cdm: bare `cdm` picks a directory and cds there; with arguments it is the binary.
 function cdm
     if test (count $argv) -gt 0
@@ -313,6 +324,7 @@ function cdm
         cd $dir
     end
 end
-",
+"
+        }
     }
 }

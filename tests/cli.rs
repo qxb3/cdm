@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
 struct Sandbox {
-    root: PathBuf,        // contains fake HOME and the project tree
+    root: PathBuf, // contains fake HOME and the project tree
     home: PathBuf,
     config_home: PathBuf, // $XDG_CONFIG_HOME (cdm/ goes inside)
 }
@@ -16,10 +16,7 @@ struct Sandbox {
 impl Sandbox {
     fn new(tag: &str) -> Self {
         let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-        let root = std::env::temp_dir().join(format!(
-            "cdm-it-{}-{tag}-{n}",
-            std::process::id()
-        ));
+        let root = std::env::temp_dir().join(format!("cdm-it-{}-{tag}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let home = root.join("home");
         let dev = home.join("Dev");
@@ -100,7 +97,10 @@ fn add_saves_config_and_list_shows_tree() {
     assert!(out.contains("updated ~/Dev (depth 1)"), "{out}");
     let list = sb.stdout(&["list"]);
     assert!(list.contains("projects"), "{list}");
-    assert!(!list.contains("llama"), "depth 1 must not reach tests/ai_stuff/llama:\n{list}");
+    assert!(
+        !list.contains("llama"),
+        "depth 1 must not reach tests/ai_stuff/llama:\n{list}"
+    );
 }
 
 #[test]
@@ -110,7 +110,12 @@ fn default_depth_is_one_and_relative_paths_work() {
     let list = sb.stdout(&["list", "--roots"]);
     assert!(list.contains("(depth 1)"), "{list}");
     let flat = sb.stdout(&["list", "--flat"]);
-    assert!(flat.contains("/projects\n") || flat.contains("/projects\r\n") || flat.lines().any(|l| l.ends_with("/Dev/projects")), "{flat}");
+    assert!(
+        flat.contains("/projects\n")
+            || flat.contains("/projects\r\n")
+            || flat.lines().any(|l| l.ends_with("/Dev/projects")),
+        "{flat}"
+    );
 }
 
 #[test]
@@ -119,7 +124,10 @@ fn overlapping_roots_merge_without_duplicates() {
     sb.stdout(&["add", "~/Dev", "-d", "3"]);
     sb.stdout(&["add", "~/Dev/projects/cdm", "-d", "1"]);
     let list = sb.stdout(&["list"]);
-    let cdm_lines = list.lines().filter(|l| l.trim_end().ends_with("cdm")).count();
+    let cdm_lines = list
+        .lines()
+        .filter(|l| l.trim_end().ends_with("cdm"))
+        .count();
     assert_eq!(cdm_lines, 1, "cdm must appear exactly once:\n{list}");
     // The deeper root's subtree (cdm/src) is present through the merge.
     assert!(list.contains("src"), "{list}");
@@ -197,7 +205,10 @@ fn malformed_config_is_an_error_not_a_wipe() {
         String::from_utf8_lossy(&out.stderr)
     );
     // And the file is untouched.
-    assert_eq!(std::fs::read_to_string(sb.config_file()).unwrap(), "{ not json");
+    assert_eq!(
+        std::fs::read_to_string(sb.config_file()).unwrap(),
+        "{ not json"
+    );
 }
 
 #[test]

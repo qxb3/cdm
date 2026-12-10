@@ -158,9 +158,7 @@ pub fn pick(forest: &[Node], initial_query: &str) -> Result<Option<PathBuf>> {
                 }
             }
             KeyCode::Esc => return Ok(None),
-            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                return Ok(None)
-            }
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return Ok(None),
             KeyCode::Char('n') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 state.move_by(&rows, 1)
             }
@@ -230,20 +228,19 @@ fn draw_prompt(
         let matches = rows.iter().filter(|r| !r.matched.is_empty()).count();
         format!("{matches} matches")
     };
-    let chunks = Layout::horizontal([Constraint::Min(0), Constraint::Length(16)])
-        .split(area);
+    let chunks = Layout::horizontal([Constraint::Min(0), Constraint::Length(16)]).split(area);
     let prompt = Line::from(vec![
-        Span::styled(
-            "❯ ",
-            Style::default().add_modifier(Modifier::BOLD),
-        ),
+        Span::styled("❯ ", Style::default().add_modifier(Modifier::BOLD)),
         Span::raw(state.query.clone()),
     ]);
     let width = prompt.width();
     frame.render_widget(Paragraph::new(prompt), chunks[0]);
     frame.render_widget(
-        Paragraph::new(Span::styled(count, Style::default().add_modifier(Modifier::DIM)))
-            .alignment(Alignment::Right),
+        Paragraph::new(Span::styled(
+            count,
+            Style::default().add_modifier(Modifier::DIM),
+        ))
+        .alignment(Alignment::Right),
         chunks[1],
     );
     let x = (chunks[0].x + width as u16).min(chunks[0].x + chunks[0].width.saturating_sub(1));
@@ -314,7 +311,11 @@ fn row_line(row: &Row, selected: bool, width: usize) -> Line<'static> {
     } else {
         dim
     };
-    let gutter_style = if selected { highlight } else { Style::default() };
+    let gutter_style = if selected {
+        highlight
+    } else {
+        Style::default()
+    };
     let mut spans = vec![
         Span::styled("  ", gutter_style),
         Span::styled(row.prefix.clone(), prefix_style),
@@ -367,8 +368,8 @@ fn row_line(row: &Row, selected: bool, width: usize) -> Line<'static> {
 
 fn draw_footer(frame: &mut ratatui::Frame, area: Rect, state: &State, rows: &[Row]) {
     let dim = Style::default().add_modifier(Modifier::DIM);
-    let chunks = Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)])
-        .split(area);
+    let chunks =
+        Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)]).split(area);
     let status = match rows.get(state.selected) {
         Some(row) => {
             let mut text = row.display.clone();
@@ -384,11 +385,8 @@ fn draw_footer(frame: &mut ratatui::Frame, area: Rect, state: &State, rows: &[Ro
     };
     frame.render_widget(Paragraph::new(Span::styled(status, dim)), chunks[0]);
     frame.render_widget(
-        Paragraph::new(Span::styled(
-            "enter cd · esc quit · ↑↓ move · ←→ fold",
-            dim,
-        ))
-        .alignment(Alignment::Right),
+        Paragraph::new(Span::styled("enter cd · esc quit · ↑↓ move · ←→ fold", dim))
+            .alignment(Alignment::Right),
         chunks[1],
     );
     let _ = state;
@@ -449,11 +447,16 @@ mod tests {
         r.prefix = "└── ".to_string();
         let line = row_line(&r, true, 40);
         let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
-        assert!(!text.contains('❯'), "no cursor glyph on the selected row: {text:?}");
+        assert!(
+            !text.contains('❯'),
+            "no cursor glyph on the selected row: {text:?}"
+        );
         assert!(text.contains("tarpi"), "{text:?}");
         assert_eq!(line.width(), 40, "highlight pads to full width");
         assert!(
-            line.spans.iter().all(|s| s.style.bg == Some(Color::DarkGray)),
+            line.spans
+                .iter()
+                .all(|s| s.style.bg == Some(Color::DarkGray)),
             "every span carries the highlight background"
         );
         assert!(

@@ -4,11 +4,14 @@ mod tui;
 
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand, ValueEnum};
-use config::{display_path, load, load_stats, resolve, resolve_existing_dir, save, save_stats};
+use config::{
+    config_yaml_path, display_path, load, load_stats, load_ui_config, resolve,
+    resolve_existing_dir, save, save_stats,
+};
 use std::collections::HashSet;
 use std::io::IsTerminal;
 use std::process::ExitCode;
-use tree::{best_match, build_forest, flatten, scan};
+use tree::{best_match, build_forest, effective_collapsed, flatten, scan};
 
 #[derive(Parser)]
 #[command(
@@ -59,6 +62,8 @@ enum Command {
     Prune,
     /// Show directories ranked by how often they've been picked.
     Stats,
+    /// Show the UI config file path and its effective values.
+    Config,
     /// Open paths.json in $VISUAL / $EDITOR.
     Edit,
     /// Print the best fuzzy-matching directory (for scripts).
@@ -106,6 +111,7 @@ fn run(cli: Cli) -> Result<u8> {
         Some(Command::List { flat, roots }) => cmd_list(flat, roots),
         Some(Command::Prune) => cmd_prune(),
         Some(Command::Stats) => cmd_stats(),
+        Some(Command::Config) => cmd_config(),
         Some(Command::Edit) => cmd_edit(),
         Some(Command::Find { query }) => cmd_find(&query.join(" ")),
         Some(Command::Init { shell }) => {
@@ -192,7 +198,9 @@ fn cmd_list(flat: bool, roots_only: bool) -> Result<u8> {
     let scan = scan(&config.roots);
     let forest = build_forest(&scan);
     let stats = load_stats();
-    let rows = flatten(&forest, "", &HashSet::new(), &stats);
+    let ui = load_ui_config();
+    let collapsed = effective_collapsed(&forest, ui.expand_behavior, true, &HashSet::new(), None);
+    let rows = flatten(&forest, "", &collapsed, &stats);
     if flat {
         for row in &rows {
             if !row.missing {
@@ -269,6 +277,21 @@ fn cmd_stats() -> Result<u8> {
     Ok(0)
 }
 
+fn cmd_config() -> Result<u8> {
+    let path = config_yaml_path()?;
+    let cfg = load_ui_config();
+    let state = if path.exists() {
+        "exists"
+    } else {
+        "not created yet — defaults in effect"
+    };
+    println!("{} ({state})", display_path(&path));
+    println!("expand_behavior: {}", cfg.expand_behavior.as_str());
+    println!("margin: {}", cfg.margin);
+    println!("search_loc: {}", cfg.search_loc.as_str());
+    Ok(0)
+}
+
 fn cmd_edit() -> Result<u8> {
     let path = config::config_path()?;
     if !path.exists() {
@@ -318,17 +341,20 @@ fn pick(query: &[String]) -> Result<u8> {
     let scan = scan(&config.roots);
     let forest = build_forest(&scan);
     let stats = load_stats();
+    let ui = load_ui_config();
     if !std::io::stderr().is_terminal() {
         // No terminal to draw on: behave like `cdm list --flat` so the
         // command stays useful (and scriptable) in pipes and tests.
-        for row in flatten(&forest, "", &HashSet::new(), &stats) {
+        let collapsed =
+            effective_collapsed(&forest, ui.expand_behavior, true, &HashSet::new(), None);
+        for row in flatten(&forest, "", &collapsed, &stats) {
             if !row.missing {
                 println!("{}", row.path.display());
             }
         }
         return Ok(0);
     }
-    match tui::pick(&forest, &query.join(" "), &stats)? {
+    match tui::pick(&forest, &query.join(" "), &stats, &ui)? {
         Some(path) => {
             record_use(&path);
             println!("{}", path.display());

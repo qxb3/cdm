@@ -6,7 +6,7 @@
 //! `~/Dev/projects/cdm` at depth 2 is just one tree, with the deeper root
 //! extending the subtree beyond the shallower root's reach.
 
-use crate::config::{display_path, Root, Stats};
+use crate::config::{display_path, ExpandBehavior, Root, Stats};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -365,6 +365,54 @@ fn subtree_usage(node: &Node, stats: &Stats) -> (u64, u64) {
         .map(|c| subtree_usage(c, stats))
         .max()
         .map_or(own, |best| own.max(best))
+}
+
+/// The collapsed set to actually flatten with, given the configured
+/// expand behavior. While searching (non-empty query) every behavior
+/// shows matches and their ancestors, so the manual folds pass through
+/// (flatten ignores them until the query clears). With no query:
+/// `expand_all_the_time` uses the manual folds as-is,
+/// `expand_once_search` collapses everything below the top-level roots,
+/// and `expand_current_only` expands only `selected` and its ancestors
+/// (with no selection, everything branching is collapsed).
+pub fn effective_collapsed(
+    forest: &[Node],
+    behavior: ExpandBehavior,
+    query_empty: bool,
+    manual: &HashSet<PathBuf>,
+    selected: Option<&Path>,
+) -> HashSet<PathBuf> {
+    if !query_empty || behavior == ExpandBehavior::AllTheTime {
+        return manual.clone();
+    }
+    fn collect(
+        node: &Node,
+        is_top: bool,
+        behavior: ExpandBehavior,
+        selected: Option<&Path>,
+        out: &mut HashSet<PathBuf>,
+    ) {
+        if node.has_children() {
+            let expanded = match behavior {
+                ExpandBehavior::AllTheTime => true,
+                ExpandBehavior::OnceSearch => is_top,
+                ExpandBehavior::CurrentOnly => selected
+                    .map(|sel| sel == node.path || sel.starts_with(&node.path))
+                    .unwrap_or(false),
+            };
+            if !expanded {
+                out.insert(node.path.clone());
+            }
+        }
+        for child in node.children.values() {
+            collect(child, false, behavior, selected, out);
+        }
+    }
+    let mut collapsed = HashSet::new();
+    for top in forest {
+        collect(top, true, behavior, selected, &mut collapsed);
+    }
+    collapsed
 }
 
 /// Flatten the forest to the rows a tree view would show: pruned to matches
@@ -854,6 +902,67 @@ mod tests {
             rows.iter().any(|r| r.path == base.join("Dev/projects/cdm")),
             "cross-segment fallback should find cdm: {rows:?}"
         );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn expand_behaviors_collapse_as_configured() {
+        let base = temp_project("expand");
+        mkdirs(
+            &base,
+            &[
+                "Dev/projects/cdm/src",
+                "Dev/projects/other/x",
+                "Dev/tests/ai",
+            ],
+        );
+        let dev = base.join("Dev");
+        let scan = scan(&[Root {
+            path: dev.clone(),
+            depth: 4,
+        }]);
+        let forest = build_forest(&scan);
+        let manual = HashSet::new();
+        let paths_of =
+            |rows: &[Row]| -> Vec<PathBuf> { rows.iter().map(|r| r.path.clone()).collect() };
+
+        // expand_all_the_time: manual folds pass through untouched.
+        let collapsed =
+            effective_collapsed(&forest, ExpandBehavior::AllTheTime, true, &manual, None);
+        assert!(collapsed.is_empty());
+        let rows = flatten(&forest, "", &collapsed, &Stats::default());
+        assert!(paths_of(&rows).contains(&dev.join("projects/cdm/src")));
+
+        // expand_once_search, empty input: roots expanded, rest collapsed.
+        let collapsed =
+            effective_collapsed(&forest, ExpandBehavior::OnceSearch, true, &manual, None);
+        let rows = flatten(&forest, "", &collapsed, &Stats::default());
+        assert!(paths_of(&rows).contains(&dev.join("projects")));
+        assert!(paths_of(&rows).contains(&dev.join("tests")));
+        assert!(!paths_of(&rows).contains(&dev.join("projects/cdm")));
+        // ...but once searching, matches expand again.
+        let collapsed =
+            effective_collapsed(&forest, ExpandBehavior::OnceSearch, false, &manual, None);
+        let rows = flatten(&forest, "cdm", &collapsed, &Stats::default());
+        assert!(paths_of(&rows).contains(&dev.join("projects/cdm")));
+        assert!(paths_of(&rows).contains(&dev.join("projects")));
+
+        // expand_current_only around projects/cdm: ancestors + cdm itself
+        // expanded; siblings' subtrees (other/x, tests/ai) stay collapsed.
+        let current = dev.join("projects/cdm");
+        let collapsed = effective_collapsed(
+            &forest,
+            ExpandBehavior::CurrentOnly,
+            true,
+            &manual,
+            Some(&current),
+        );
+        let rows = flatten(&forest, "", &collapsed, &Stats::default());
+        let paths = paths_of(&rows);
+        assert!(paths.contains(&dev.join("projects/other")), "{paths:?}");
+        assert!(paths.contains(&dev.join("projects/cdm/src")), "{paths:?}");
+        assert!(!paths.contains(&dev.join("projects/other/x")), "{paths:?}");
+        assert!(!paths.contains(&dev.join("tests/ai")), "{paths:?}");
         let _ = std::fs::remove_dir_all(&base);
     }
 

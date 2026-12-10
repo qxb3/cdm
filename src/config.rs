@@ -1,6 +1,7 @@
-//! Persistence: `$XDG_CONFIG_HOME/cdm/paths.json` (roots) and
-//! `$XDG_CONFIG_HOME/cdm/stats.json` (per-directory usage counts),
-//! i.e. `~/.config/cdm/…` when the variable is unset or relative.
+//! Persistence under `$XDG_CONFIG_HOME/cdm/` (i.e. `~/.config/cdm/` when
+//! the variable is unset or relative): `paths.json` (roots),
+//! `stats.json` (per-directory usage counts), and `config.yaml`
+//! (UI preferences).
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -205,6 +206,99 @@ pub fn save_stats(stats: &Stats) -> Result<()> {
     write_atomic(&stats_path()?, &text)
 }
 
+/// How much of the tree is unfolded while browsing (not searching):
+/// - `expand_all_the_time`: everything expanded (manual ←/→ folds apply).
+/// - `expand_once_search`: collapsed to the top-level roots while the
+///   search input is empty; typing expands everything needed to show
+///   matches, and clearing the input collapses back.
+/// - `expand_current_only`: only the selected row and its ancestors are
+///   expanded; every other branch stays collapsed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ExpandBehavior {
+    #[default]
+    #[serde(rename = "expand_all_the_time")]
+    AllTheTime,
+    #[serde(rename = "expand_once_search")]
+    OnceSearch,
+    #[serde(rename = "expand_current_only")]
+    CurrentOnly,
+}
+
+impl ExpandBehavior {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::AllTheTime => "expand_all_the_time",
+            Self::OnceSearch => "expand_once_search",
+            Self::CurrentOnly => "expand_current_only",
+        }
+    }
+}
+
+/// Where the search prompt sits in the picker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SearchLoc {
+    #[default]
+    Top,
+    Bottom,
+}
+
+impl SearchLoc {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Bottom => "bottom",
+        }
+    }
+}
+
+/// UI preferences from `config.yaml`. Missing file or fields = defaults,
+/// which reproduce the original look and behavior.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiConfig {
+    pub expand_behavior: ExpandBehavior,
+    /// Extra horizontal margin in terminal cells, on top of the built-in
+    /// 2-cell padding. 0 = flush to the usual padding.
+    pub margin: u16,
+    pub search_loc: SearchLoc,
+}
+
+pub fn config_yaml_path() -> Result<PathBuf> {
+    Ok(config_dir()?.join("config.yaml"))
+}
+
+/// Load UI preferences. Missing file = defaults. A file that can't be read
+/// or parsed warns and falls back to defaults — a typo in a cosmetic
+/// setting must never stop the picker from opening.
+pub fn load_ui_config() -> UiConfig {
+    let Ok(path) = config_yaml_path() else {
+        return UiConfig::default();
+    };
+    if !path.exists() {
+        return UiConfig::default();
+    }
+    match std::fs::read_to_string(&path) {
+        Ok(text) => match serde_yaml::from_str::<UiConfig>(&text) {
+            Ok(config) => config,
+            Err(err) => {
+                eprintln!(
+                    "cdm: warning: ignoring invalid {} ({err}); using defaults",
+                    path.display()
+                );
+                UiConfig::default()
+            }
+        },
+        Err(err) => {
+            eprintln!(
+                "cdm: warning: could not read {} ({err}); using defaults",
+                path.display()
+            );
+            UiConfig::default()
+        }
+    }
+}
+
 /// Expand a leading `~` (`~` or `~/...`). `~user` is rejected rather than guessed.
 pub fn expand_tilde(input: &str) -> Result<PathBuf> {
     if input == "~" || input.starts_with("~/") {
@@ -360,6 +454,39 @@ mod tests {
         assert!(resolve_existing_dir("missing").is_err());
         assert!(resolve_existing_dir(&dir.join("sub/../sub").to_string_lossy()).is_ok());
         std::env::set_current_dir(previous).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ui_config_defaults_partial_and_invalid() {
+        let _guard = HOME_LOCK.lock().unwrap();
+        let dir = temp_dir("uiconfig");
+        let previous_xdg = std::env::var_os("XDG_CONFIG_HOME");
+        std::env::set_var("XDG_CONFIG_HOME", &dir);
+
+        // Missing file: all defaults (current behavior).
+        assert_eq!(load_ui_config(), UiConfig::default());
+
+        // Partial file: only the named fields change.
+        let path = dir.join("cdm/config.yaml");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "margin: 6\nsearch_loc: bottom\n").unwrap();
+        let cfg = load_ui_config();
+        assert_eq!(cfg.margin, 6);
+        assert_eq!(cfg.search_loc, SearchLoc::Bottom);
+        assert_eq!(cfg.expand_behavior, ExpandBehavior::AllTheTime);
+
+        std::fs::write(&path, "expand_behavior: expand_once_search\n").unwrap();
+        assert_eq!(load_ui_config().expand_behavior, ExpandBehavior::OnceSearch);
+
+        // Invalid value: fall back to defaults instead of failing.
+        std::fs::write(&path, "expand_behavior: whenever\n").unwrap();
+        assert_eq!(load_ui_config(), UiConfig::default());
+
+        match previous_xdg {
+            Some(v) => std::env::set_var("XDG_CONFIG_HOME", v),
+            None => std::env::remove_var("XDG_CONFIG_HOME"),
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

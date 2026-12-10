@@ -6,8 +6,8 @@
 //! from `cdm init`) receives nothing but the path — and nothing at all when
 //! the user cancels.
 
-use crate::config::Stats;
-use crate::tree::{flatten, Node, Row};
+use crate::config::{Stats, UiConfig};
+use crate::tree::{effective_collapsed, flatten, Node, Row};
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::terminal::{
@@ -39,6 +39,9 @@ fn restore() {
 
 struct State {
     query: String,
+    /// Path of the currently selected row, tracked so the
+    /// expand_current_only behavior knows what to expand around.
+    current_path: Option<PathBuf>,
     collapsed: HashSet<PathBuf>,
     selected: usize,
     offset: usize,
@@ -46,8 +49,19 @@ struct State {
 }
 
 impl State {
-    fn rows(&self, forest: &[Node], stats: &Stats) -> Vec<Row> {
-        flatten(forest, &self.query, &self.collapsed, stats)
+    fn rows(&mut self, forest: &[Node], stats: &Stats, ui: &UiConfig) -> Vec<Row> {
+        let collapsed = effective_collapsed(
+            forest,
+            ui.expand_behavior,
+            self.query.is_empty(),
+            &self.collapsed,
+            self.current_path.as_deref(),
+        );
+        let rows = flatten(forest, &self.query, &collapsed, stats);
+        if let Some(row) = rows.get(self.selected) {
+            self.current_path = Some(row.path.clone());
+        }
+        rows
     }
 
     fn reset_selection(&mut self, rows: &[Row]) {
@@ -105,15 +119,22 @@ fn parent_index(rows: &[Row], index: usize) -> Option<usize> {
 }
 
 /// Run the picker. `Ok(None)` means the user cancelled.
-pub fn pick(forest: &[Node], initial_query: &str, stats: &Stats) -> Result<Option<PathBuf>> {
+pub fn pick(
+    forest: &[Node],
+    initial_query: &str,
+    stats: &Stats,
+    ui: &UiConfig,
+) -> Result<Option<PathBuf>> {
     let mut state = State {
         query: initial_query.to_string(),
+        current_path: None,
         collapsed: HashSet::new(),
         selected: 0,
         offset: 0,
         page_height: 10,
     };
-    state.reset_selection(&state.rows(forest, stats));
+    let initial_rows = state.rows(forest, stats, ui);
+    state.reset_selection(&initial_rows);
 
     enable_raw_mode()?;
     let _guard = RestoreOnDrop;
@@ -123,22 +144,36 @@ pub fn pick(forest: &[Node], initial_query: &str, stats: &Stats) -> Result<Optio
     terminal.clear()?;
 
     loop {
-        let rows = state.rows(forest, stats);
+        let rows = state.rows(forest, stats, ui);
         terminal.draw(|frame| {
+            let horizontal = 2u16
+                .saturating_add(ui.margin)
+                .min((frame.area().width / 2).max(2));
             let area = frame.area().inner(Margin {
-                horizontal: 2,
+                horizontal,
                 vertical: 1,
             });
-            let chunks = Layout::vertical([
-                Constraint::Length(1), // prompt
-                Constraint::Min(0),    // tree
-                Constraint::Length(1), // status / help
-            ])
-            .split(area);
-            state.page_height = chunks[1].height.max(1) as usize;
-            draw_prompt(frame, chunks[0], &state, &rows, forest);
-            draw_list(frame, chunks[1], &mut state, &rows, forest);
-            draw_footer(frame, chunks[2], &state, &rows, stats);
+            let constraints = match ui.search_loc {
+                crate::config::SearchLoc::Top => [
+                    Constraint::Length(1), // prompt
+                    Constraint::Min(0),    // tree
+                    Constraint::Length(1), // status / help
+                ],
+                crate::config::SearchLoc::Bottom => [
+                    Constraint::Min(0),    // tree
+                    Constraint::Length(1), // prompt
+                    Constraint::Length(1), // status / help
+                ],
+            };
+            let chunks = Layout::vertical(constraints).split(area);
+            let (prompt_area, list_area, footer_area) = match ui.search_loc {
+                crate::config::SearchLoc::Top => (chunks[0], chunks[1], chunks[2]),
+                crate::config::SearchLoc::Bottom => (chunks[1], chunks[0], chunks[2]),
+            };
+            state.page_height = list_area.height.max(1) as usize;
+            draw_prompt(frame, prompt_area, &state, &rows, forest);
+            draw_list(frame, list_area, &mut state, &rows, forest);
+            draw_footer(frame, footer_area, &state, &rows, stats);
         })?;
 
         let Event::Key(key) = event::read()? else {
@@ -147,7 +182,7 @@ pub fn pick(forest: &[Node], initial_query: &str, stats: &Stats) -> Result<Optio
         if key.kind != KeyEventKind::Press {
             continue;
         }
-        let rows = state.rows(forest, stats);
+        let rows = state.rows(forest, stats, ui);
         match key.code {
             KeyCode::Enter => {
                 if let Some(row) = rows.get(state.selected) {
@@ -198,7 +233,8 @@ pub fn pick(forest: &[Node], initial_query: &str, stats: &Stats) -> Result<Optio
             }
             KeyCode::Backspace => {
                 state.query.pop();
-                state.reset_selection(&state.rows(forest, stats));
+                let initial_rows = state.rows(forest, stats, ui);
+                state.reset_selection(&initial_rows);
             }
             KeyCode::Char(ch)
                 if !key
@@ -206,7 +242,8 @@ pub fn pick(forest: &[Node], initial_query: &str, stats: &Stats) -> Result<Optio
                     .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
             {
                 state.query.push(ch);
-                state.reset_selection(&state.rows(forest, stats));
+                let initial_rows = state.rows(forest, stats, ui);
+                state.reset_selection(&initial_rows);
             }
             _ => {}
         }
@@ -420,6 +457,7 @@ mod tests {
     fn state_with_query(query: &str) -> State {
         State {
             query: query.to_string(),
+            current_path: None,
             collapsed: HashSet::new(),
             selected: 0,
             offset: 0,

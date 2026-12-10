@@ -76,6 +76,7 @@ symlink is resolved and works as a root.
 | `cdm remove <dir>…` | Unregister a root |
 | `cdm prune` | Drop roots whose directories no longer exist |
 | `cdm stats` | Show directories ranked by how often they've been picked |
+| `cdm config` | Show the `config.yaml` path and its effective values |
 | `cdm edit` | Open the config in `$VISUAL` / `$EDITOR` (validated after) |
 | `cdm find <query>` | Print the best fuzzy match (for scripts) |
 | `cdm pick [query]` | The interactive picker, optionally pre-filtered |
@@ -154,6 +155,29 @@ whenever a directory is picked:
 ranking — `cdm` warns and starts fresh rather than failing. `cdm prune`
 drops counts for directories that no longer exist; delete the file to
 reset all ranking.
+
+UI preferences live in `$XDG_CONFIG_HOME/cdm/config.yaml`. Every field is
+optional; a missing file means the defaults shown here (today's behavior).
+An invalid file warns and falls back to defaults instead of failing:
+
+```yaml
+expand_behavior: expand_all_the_time # or expand_once_search | expand_current_only
+margin: 0                            # extra horizontal margin, in terminal cells
+search_loc: top                      # or bottom
+```
+
+- `expand_behavior`: `expand_all_the_time` keeps the whole tree expanded
+  (manual `←`/`→` folds apply). `expand_once_search` collapses to the
+  top-level roots while the search input is empty, expands when typing
+  starts, and collapses again when the input is cleared.
+  `expand_current_only` expands only the selected row and its ancestors;
+  every other branch stays collapsed (searching still expands to matches).
+- `margin`: extra cells of horizontal margin beyond the built-in 2-cell
+  padding, pushing everything away from the screen edges.
+- `search_loc`: `top` puts the search prompt above the tree (default);
+  `bottom` puts it below the tree, just above the status line.
+
+`cdm config` prints the file path and the values currently in effect.
 
 ## How the tree is built
 

@@ -274,6 +274,38 @@ fn init_prints_shell_functions() {
 }
 
 #[test]
+fn config_yaml_controls_expansion_and_is_reported() {
+    let sb = Sandbox::new("yamlcfg");
+    sb.stdout(&["add", "~/Dev", "-d", "3"]);
+    let yaml = sb.config_home.join("cdm/config.yaml");
+    std::fs::create_dir_all(yaml.parent().unwrap()).unwrap();
+
+    // Default (no file): everything expanded.
+    let list = sb.stdout(&["list"]);
+    assert!(list.contains("cdm"), "{list}");
+
+    // expand_once_search with empty input (list has no query): roots only
+    // expanded, so projects/tests show but their children don't.
+    std::fs::write(&yaml, "expand_behavior: expand_once_search\n").unwrap();
+    let list = sb.stdout(&["list"]);
+    assert!(list.contains("projects"), "{list}");
+    assert!(!list.contains("cdm"), "{list}");
+    let shown = sb.stdout(&["config"]);
+    assert!(shown.contains("expand_once_search"), "{shown}");
+    assert!(shown.contains("config.yaml"), "{shown}");
+
+    // expand_current_only with no current row: everything collapsed.
+    std::fs::write(&yaml, "expand_behavior: expand_current_only\n").unwrap();
+    let list = sb.stdout(&["list"]);
+    assert!(!list.contains("projects"), "{list}");
+
+    // Invalid YAML value: warn + defaults (fully expanded again).
+    std::fs::write(&yaml, "expand_behavior: whenever\nmargin: lots\n").unwrap();
+    let list = sb.stdout(&["list"]);
+    assert!(list.contains("cdm"), "{list}");
+}
+
+#[test]
 fn hidden_dirs_below_a_root_are_skipped() {
     let sb = Sandbox::new("hidden");
     std::fs::create_dir_all(sb.home.join("Dev/.git/objects")).unwrap();

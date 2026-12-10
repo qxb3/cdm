@@ -1,21 +1,318 @@
 mod config;
 mod tree;
+mod tui;
 
+use anyhow::{bail, Result};
+use clap::{Parser, Subcommand, ValueEnum};
+use config::{display_path, load, resolve, resolve_existing_dir, save};
 use std::collections::HashSet;
+use std::io::IsTerminal;
+use tree::{all_paths, best_match, build_forest, flatten, scan};
+use std::process::ExitCode;
 
-fn main() {
-    if let Err(err) = run() {
-        eprintln!("cdm: {err:#}");
-        std::process::exit(1);
+#[derive(Parser)]
+#[command(
+    name = "cdm",
+    version,
+    about = "Browse your registered directories as one tree and cd into one.",
+    long_about = "Browse your registered directories as one tree and cd into one.\n\n\
+                  Register roots with `cdm add <dir> -d <depth>`, then run `cdm` \
+                  to browse the merged tree, type to filter, and press enter to cd.\n\n\
+                  Examples:\n  \
+                  cdm add ~/Dev -d 2\n  \
+                  cdm add ~/.config\n  \
+                  cdm            # interactive picker (prints the chosen path)\n  \
+                  cdm list       # the same merged tree as plain text"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Register a directory (and `depth` levels below it) in paths.json.
+    Add {
+        /// Directory to register. May be given more than once.
+        #[arg(value_name = "DIR", required = true, num_args = 1..)]
+        dirs: Vec<String>,
+        /// Levels below DIR to include (0 = DIR only, 1 = DIR + children).
+        #[arg(short, long, value_name = "N", default_value_t = 1)]
+        depth: u32,
+    },
+    /// Remove a registered directory from paths.json.
+    Remove {
+        /// Directory to unregister.
+        #[arg(value_name = "DIR", required = true, num_args = 1..)]
+        dirs: Vec<String>,
+    },
+    /// Show the merged tree of everything the picker would offer.
+    List {
+        /// One absolute path per line, instead of the tree.
+        #[arg(long)]
+        flat: bool,
+        /// The raw configured roots, instead of the expanded tree.
+        #[arg(long, conflicts_with = "flat")]
+        roots: bool,
+    },
+    /// Drop registered roots whose directories no longer exist.
+    Prune,
+    /// Open paths.json in $VISUAL / $EDITOR.
+    Edit,
+    /// Print the best fuzzy-matching directory (for scripts).
+    Find {
+        /// Text to match against the registered directories.
+        #[arg(value_name = "QUERY", required = true, num_args = 1..)]
+        query: Vec<String>,
+    },
+    /// Open the interactive picker, optionally starting from a query.
+    Pick {
+        #[arg(value_name = "QUERY", num_args = 0..)]
+        query: Vec<String>,
+    },
+    /// Print a shell function that cds to the picked directory.
+    Init {
+        #[arg(value_name = "SHELL")]
+        shell: Shell,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Shell {
+    Bash,
+    Zsh,
+    Fish,
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match run(cli) {
+        Ok(code) => ExitCode::from(code),
+        Err(err) => {
+            eprintln!("cdm: {err:#}");
+            ExitCode::from(1)
+        }
     }
 }
 
-fn run() -> anyhow::Result<()> {
-    let config = config::load()?;
-    let forest = tree::build_forest(&tree::scan(&config.roots));
-    for row in tree::flatten(&forest, "", &HashSet::new()) {
+fn run(cli: Cli) -> Result<u8> {
+    match cli.command {
+        None => pick(&[]),
+        Some(Command::Pick { query }) => pick(&query),
+        Some(Command::Add { dirs, depth }) => cmd_add(&dirs, depth),
+        Some(Command::Remove { dirs }) => cmd_remove(&dirs),
+        Some(Command::List { flat, roots }) => cmd_list(flat, roots),
+        Some(Command::Prune) => cmd_prune(),
+        Some(Command::Edit) => cmd_edit(),
+        Some(Command::Find { query }) => cmd_find(&query.join(" ")),
+        Some(Command::Init { shell }) => {
+            print!("{}", shell_function(shell));
+            Ok(0)
+        }
+    }
+}
+
+fn cmd_add(dirs: &[String], depth: u32) -> Result<u8> {
+    let mut config = load()?;
+    for dir in dirs {
+        let path = resolve_existing_dir(dir)?;
+        // Overlapping roots are fine — the display merges them — but say so
+        // when this one adds nothing the shallower root didn't already cover.
+        for other in &config.roots {
+            if other.path == path || !path.starts_with(&other.path) {
+                continue;
+            }
+            let distance = (path.components().count() - other.path.components().count()) as u32;
+            if distance + depth <= other.depth {
+                println!(
+                    "note: {} is already covered by {} (depth {})",
+                    display_path(&path),
+                    display_path(&other.path),
+                    other.depth
+                );
+            }
+        }
+        let verb = if config.upsert(&path, depth) {
+            "added"
+        } else {
+            "updated"
+        };
+        println!("{verb} {} (depth {depth})", display_path(&path));
+    }
+    save(&config)?;
+    Ok(0)
+}
+
+fn cmd_remove(dirs: &[String]) -> Result<u8> {
+    let mut config = load()?;
+    let mut failed = false;
+    let mut changed = false;
+    for dir in dirs {
+        let path = resolve(dir)?;
+        if config.remove(&path) {
+            changed = true;
+            println!("removed {}", display_path(&path));
+        } else {
+            eprintln!("cdm: not configured: {dir}");
+            failed = true;
+        }
+    }
+    if changed {
+        save(&config)?;
+    }
+    if failed {
+        bail!("some directories were not configured");
+    }
+    Ok(0)
+}
+
+fn cmd_list(flat: bool, roots_only: bool) -> Result<u8> {
+    let config = load()?;
+    if roots_only {
+        if config.roots.is_empty() {
+            eprintln!("no roots configured — try: cdm add ~/Dev -d 2");
+        }
+        for root in &config.roots {
+            let suffix = if root.path.is_dir() {
+                String::new()
+            } else {
+                " (missing)".to_string()
+            };
+            println!("{} (depth {}){suffix}", display_path(&root.path), root.depth);
+        }
+        return Ok(0);
+    }
+    let scan = scan(&config.roots);
+    let forest = build_forest(&scan);
+    if flat {
+        for path in all_paths(&forest) {
+            if !scan.missing.contains(&path) {
+                println!("{}", path.display());
+            }
+        }
+        return Ok(0);
+    }
+    if forest.is_empty() {
+        eprintln!("no roots configured — try: cdm add ~/Dev -d 2");
+        return Ok(0);
+    }
+    for row in flatten(&forest, "", &HashSet::new()) {
         let suffix = if row.missing { " (missing)" } else { "" };
         println!("{}{}{suffix}", row.prefix, row.label);
     }
-    Ok(())
+    Ok(0)
+}
+
+fn cmd_prune() -> Result<u8> {
+    let mut config = load()?;
+    let mut removed = Vec::new();
+    config.roots.retain(|root| {
+        if root.path.is_dir() {
+            true
+        } else {
+            removed.push(root.path.clone());
+            false
+        }
+    });
+    if removed.is_empty() {
+        println!("nothing to prune");
+    } else {
+        for path in &removed {
+            println!("removed missing {}", display_path(path));
+        }
+        save(&config)?;
+    }
+    Ok(0)
+}
+
+fn cmd_edit() -> Result<u8> {
+    let path = config::config_path()?;
+    if !path.exists() {
+        save(&config::Config::new())?;
+    }
+    let editor = std::env::var("VISUAL")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| std::env::var("EDITOR").ok().filter(|v| !v.trim().is_empty()))
+        .unwrap_or_else(|| "vi".to_string());
+    let mut parts = editor.split_whitespace();
+    let program = parts.next().unwrap_or("vi");
+    let args: Vec<&str> = parts.collect();
+    let status = std::process::Command::new(program)
+        .args(&args)
+        .arg(&path)
+        .status()
+        .map_err(|e| anyhow::anyhow!("could not run editor {program:?}: {e}"))?;
+    if !status.success() {
+        bail!("editor exited with {status}");
+    }
+    // Fail loudly here rather than on the next invocation.
+    load()?;
+    Ok(0)
+}
+
+fn cmd_find(query: &str) -> Result<u8> {
+    let config = load()?;
+    let forest = build_forest(&scan(&config.roots));
+    match best_match(&forest, query) {
+        Some(path) => {
+            println!("{}", path.display());
+            Ok(0)
+        }
+        None => bail!("no match for {query:?} — try `cdm list`"),
+    }
+}
+
+fn pick(query: &[String]) -> Result<u8> {
+    let config = load()?;
+    let scan = scan(&config.roots);
+    let forest = build_forest(&scan);
+    if !std::io::stderr().is_terminal() {
+        // No terminal to draw on: behave like `cdm list --flat` so the
+        // command stays useful (and scriptable) in pipes and tests.
+        for path in all_paths(&forest) {
+            if !scan.missing.contains(&path) {
+                println!("{}", path.display());
+            }
+        }
+        return Ok(0);
+    }
+    match tui::pick(&forest, &query.join(" "))? {
+        Some(path) => {
+            println!("{}", path.display());
+            Ok(0)
+        }
+        None => Ok(130),
+    }
+}
+
+fn shell_function(shell: Shell) -> &'static str {
+    match shell {
+        Shell::Bash | Shell::Zsh => "\
+# cdm: bare `cdm` picks a directory and cds there; with arguments it is the binary.
+cdm() {
+    if [ \"$#\" -gt 0 ]; then
+        command cdm \"$@\"
+        return
+    fi
+    local dir
+    dir=$(command cdm) || return $?
+    [ -n \"$dir\" ] && cd -- \"$dir\"
+}
+",
+        Shell::Fish => "\
+# cdm: bare `cdm` picks a directory and cds there; with arguments it is the binary.
+function cdm
+    if test (count $argv) -gt 0
+        command cdm $argv
+        return
+    end
+    set -l dir (command cdm)
+    or return $status
+    if test -n \"$dir\"
+        cd $dir
+    end
+end
+",
+    }
 }

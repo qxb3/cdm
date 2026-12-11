@@ -1,7 +1,7 @@
 name: Release
 
 # Prebuilt, size-optimized binary attached to a GitHub Release.
-# Trigger by pushing a version tag (v0.2.0) or manually (workflow_dispatch).
+# Trigger by pushing a version tag (v0.3.0) or manually (workflow_dispatch).
 
 on:
   push:

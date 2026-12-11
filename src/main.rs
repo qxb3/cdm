@@ -200,7 +200,7 @@ fn cmd_list(flat: bool, roots_only: bool) -> Result<u8> {
     let stats = load_stats();
     let ui = load_ui_config();
     let collapsed = effective_collapsed(&forest, ui.expand_behavior, true, &HashSet::new(), None);
-    let rows = flatten(&forest, "", &collapsed, &stats);
+    let rows = flatten(&forest, "", &collapsed, &stats, ui.search_location);
     if flat {
         for row in &rows {
             if !row.missing {
@@ -347,7 +347,7 @@ fn pick(query: &[String]) -> Result<u8> {
         // command stays useful (and scriptable) in pipes and tests.
         let collapsed =
             effective_collapsed(&forest, ui.expand_behavior, true, &HashSet::new(), None);
-        for row in flatten(&forest, "", &collapsed, &stats) {
+        for row in flatten(&forest, "", &collapsed, &stats, ui.search_location) {
             if !row.missing {
                 println!("{}", row.path.display());
             }

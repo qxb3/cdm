@@ -69,7 +69,9 @@ there's no cache to go stale.
 
 Type to filter — basename-first, so `tarp` finds `tarpi` only (letters
 scattered across ancestor paths don't count); queries with `/`
-(`projects/cdm`) match the path. Selection lands on the best-scoring match.
+(`projects/cdm`) match the path. Selection lands on the best-scoring match;
+with `search_location: top` results also sort by score, bubbling the best
+match to the top of the tree just under the prompt (bottom keeps tree order).
 Every pick is counted (see `stats.json` below): frequent directories rank
 first when browsing and get a score bonus while searching. Keys:
 `↑`/`↓` move, `←`/`→` fold/unfold, `PgUp`/`PgDn`/`Home`/`End` jump,

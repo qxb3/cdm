@@ -6,7 +6,8 @@
 //! `~/Dev/projects/cdm` at depth 2 is just one tree, with the deeper root
 //! extending the subtree beyond the shallower root's reach.
 
-use crate::config::{display_path, ExpandBehavior, Root, Stats};
+use crate::config::{display_path, ExpandBehavior, Root, SearchLoc, Stats};
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -421,46 +422,96 @@ pub fn effective_collapsed(
 ///
 /// With no query, siblings are ranked by frequency (most picked first,
 /// then most recently picked, then alphabetical) and top-level roots by
-/// the strongest usage anywhere in their subtree. While searching the
-/// tree stays alphabetical, but each direct match's score gains a
-/// [`frequency_bonus`] so history breaks ties between textual matches.
+/// the strongest usage anywhere in their subtree. While searching, each
+/// direct match's score gains a [`frequency_bonus`] so history breaks
+/// ties between textual matches. With `search_loc_top` the search results
+/// additionally sort by subtree-best score, bubbling the best match to
+/// the top of the tree right under the prompt; with the prompt at the
+/// bottom the tree keeps its usual order and the best match sits closest
+/// to the prompt instead.
 pub fn flatten(
     forest: &[Node],
     query: &str,
     collapsed: &HashSet<PathBuf>,
     stats: &Stats,
+    search_loc: SearchLoc,
 ) -> Vec<Row> {
     let mode = match_mode(forest, query);
+    let rank_search = !query.is_empty() && search_loc == SearchLoc::Top;
     let mut rows = Vec::new();
-    let mut tops: Vec<&Node> = forest.iter().collect();
+    let mut tops: Vec<&Node> = forest
+        .iter()
+        .filter(|node| subtree_visible(mode, node, true, query, &search_base(&node.label), 0))
+        .collect();
     if query.is_empty() {
         tops.sort_by(|a, b| {
             subtree_usage(b, stats)
                 .cmp(&subtree_usage(a, stats))
                 .then_with(|| a.path.cmp(&b.path))
         });
+    } else if rank_search {
+        tops.sort_by_cached_key(|node| {
+            Reverse(subtree_best_score(
+                mode,
+                node,
+                true,
+                query,
+                &search_base(&node.label),
+                0,
+                stats,
+            ))
+        });
     }
     let last_top = tops.len().saturating_sub(1);
     for (i, node) in tops.iter().enumerate() {
         let search_text = search_base(&node.label);
-        if subtree_visible(mode, node, true, query, &search_text, 0) {
-            walk(
-                node,
-                "",
-                i == last_top,
-                true,
-                0,
-                query,
-                collapsed,
-                &search_text,
-                0,
-                &mut rows,
-                mode,
-                stats,
-            );
-        }
+        walk(
+            node,
+            "",
+            i == last_top,
+            true,
+            0,
+            query,
+            collapsed,
+            &search_text,
+            0,
+            &mut rows,
+            mode,
+            stats,
+            rank_search,
+        );
     }
     rows
+}
+
+/// The best direct-match score anywhere in a subtree (including the node
+/// itself), frequency bonus included. Used to bubble the winning branch
+/// upward when search results are ranked.
+fn subtree_best_score(
+    mode: MatchMode,
+    node: &Node,
+    is_top: bool,
+    query: &str,
+    search_text: &str,
+    label_start: usize,
+    stats: &Stats,
+) -> i64 {
+    let own = direct_in_mode(mode, query, node, is_top, search_text, label_start)
+        .map(|(_, score)| score + frequency_bonus(stats.count(&node.path)))
+        .unwrap_or(i64::MIN);
+    node.children.values().fold(own, |best, child| {
+        let child_text = child_search(search_text, &child.label);
+        let child_start = child_text.chars().count() - child.label.chars().count();
+        best.max(subtree_best_score(
+            mode,
+            child,
+            false,
+            query,
+            &child_text,
+            child_start,
+            stats,
+        ))
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -477,6 +528,7 @@ fn walk(
     rows: &mut Vec<Row>,
     mode: MatchMode,
     stats: &Stats,
+    rank_search: bool,
 ) {
     let prefix = if is_top {
         String::new()
@@ -505,6 +557,23 @@ fn walk(
             let ka = (stats.count(&a.path), stats.last_used(&a.path));
             let kb = (stats.count(&b.path), stats.last_used(&b.path));
             kb.cmp(&ka)
+        });
+    } else if rank_search {
+        // Prompt at the top: float the branch containing the best match
+        // to the top of its siblings, recursively, so the best result
+        // lands right under the prompt. Stable: ties stay alphabetical.
+        visible_children.sort_by_cached_key(|child| {
+            let child_text = child_search(search_text, &child.label);
+            let child_start = child_text.chars().count() - child.label.chars().count();
+            Reverse(subtree_best_score(
+                mode,
+                child,
+                false,
+                query,
+                &child_text,
+                child_start,
+                stats,
+            ))
         });
     }
     let display = display_path(&node.path);
@@ -552,6 +621,7 @@ fn walk(
             rows,
             mode,
             stats,
+            rank_search,
         );
     }
 }
@@ -735,7 +805,13 @@ mod tests {
         let forest = build_forest(&scan);
         assert_eq!(forest.len(), 1, "one top-level node, not two");
         assert_eq!(forest[0].path, dev);
-        let rows = flatten(&forest, "", &HashSet::new(), &Stats::default());
+        let rows = flatten(
+            &forest,
+            "",
+            &HashSet::new(),
+            &Stats::default(),
+            SearchLoc::Top,
+        );
         // cdm/src appears even though it is below Dev's depth of 1.
         assert!(labels(&rows).iter().any(|l| l == "src"));
         assert!(rows.iter().any(|r| r.path == dev.join("projects/cdm/src")));
@@ -793,7 +869,13 @@ mod tests {
             depth: 2,
         }]);
         let forest = build_forest(&scan);
-        let rows = flatten(&forest, "", &HashSet::new(), &Stats::default());
+        let rows = flatten(
+            &forest,
+            "",
+            &HashSet::new(),
+            &Stats::default(),
+            SearchLoc::Top,
+        );
         assert_eq!(rows.len(), 1);
         assert!(rows[0].missing);
         let _ = std::fs::remove_dir_all(&base);
@@ -812,7 +894,13 @@ mod tests {
             depth: 3,
         }]);
         let forest = build_forest(&scan);
-        let rows = flatten(&forest, "cdm", &HashSet::new(), &Stats::default());
+        let rows = flatten(
+            &forest,
+            "cdm",
+            &HashSet::new(),
+            &Stats::default(),
+            SearchLoc::Top,
+        );
         let paths: Vec<&Path> = rows.iter().map(|r| r.path.as_path()).collect();
         assert!(paths.contains(&base.join("Dev/projects/cdm").as_path()));
         assert!(paths.contains(&base.join("Dev/projects").as_path()));
@@ -832,7 +920,7 @@ mod tests {
         let forest = build_forest(&scan);
         let mut collapsed = HashSet::new();
         collapsed.insert(base.join("Dev/projects"));
-        let rows = flatten(&forest, "", &collapsed, &Stats::default());
+        let rows = flatten(&forest, "", &collapsed, &Stats::default(), SearchLoc::Top);
         assert!(!labels(&rows).iter().any(|l| l == "cdm"));
         let projects = rows.iter().find(|r| r.label == "projects").unwrap();
         assert!(projects.collapsed);
@@ -859,7 +947,13 @@ mod tests {
             depth: 3,
         }]);
         let forest = build_forest(&scan);
-        let rows = flatten(&forest, "tarp", &HashSet::new(), &Stats::default());
+        let rows = flatten(
+            &forest,
+            "tarp",
+            &HashSet::new(),
+            &Stats::default(),
+            SearchLoc::Top,
+        );
         let paths: Vec<PathBuf> = rows.iter().map(|r| r.path.clone()).collect();
         assert_eq!(
             paths,
@@ -891,13 +985,25 @@ mod tests {
         }]);
         let forest = build_forest(&scan);
         // Explicit path query.
-        let rows = flatten(&forest, "projects/cdm", &HashSet::new(), &Stats::default());
+        let rows = flatten(
+            &forest,
+            "projects/cdm",
+            &HashSet::new(),
+            &Stats::default(),
+            SearchLoc::Top,
+        );
         assert!(rows.iter().any(|r| r.path == base.join("Dev/projects/cdm")));
         assert!(!rows
             .iter()
             .any(|r| r.path == base.join("Dev/projects/other")));
         // No basename matches "projcdm", so the path fallback kicks in.
-        let rows = flatten(&forest, "projcdm", &HashSet::new(), &Stats::default());
+        let rows = flatten(
+            &forest,
+            "projcdm",
+            &HashSet::new(),
+            &Stats::default(),
+            SearchLoc::Top,
+        );
         assert!(
             rows.iter().any(|r| r.path == base.join("Dev/projects/cdm")),
             "cross-segment fallback should find cdm: {rows:?}"
@@ -930,20 +1036,26 @@ mod tests {
         let collapsed =
             effective_collapsed(&forest, ExpandBehavior::AllTheTime, true, &manual, None);
         assert!(collapsed.is_empty());
-        let rows = flatten(&forest, "", &collapsed, &Stats::default());
+        let rows = flatten(&forest, "", &collapsed, &Stats::default(), SearchLoc::Top);
         assert!(paths_of(&rows).contains(&dev.join("projects/cdm/src")));
 
         // expand_once_search, empty input: roots expanded, rest collapsed.
         let collapsed =
             effective_collapsed(&forest, ExpandBehavior::OnceSearch, true, &manual, None);
-        let rows = flatten(&forest, "", &collapsed, &Stats::default());
+        let rows = flatten(&forest, "", &collapsed, &Stats::default(), SearchLoc::Top);
         assert!(paths_of(&rows).contains(&dev.join("projects")));
         assert!(paths_of(&rows).contains(&dev.join("tests")));
         assert!(!paths_of(&rows).contains(&dev.join("projects/cdm")));
         // ...but once searching, matches expand again.
         let collapsed =
             effective_collapsed(&forest, ExpandBehavior::OnceSearch, false, &manual, None);
-        let rows = flatten(&forest, "cdm", &collapsed, &Stats::default());
+        let rows = flatten(
+            &forest,
+            "cdm",
+            &collapsed,
+            &Stats::default(),
+            SearchLoc::Top,
+        );
         assert!(paths_of(&rows).contains(&dev.join("projects/cdm")));
         assert!(paths_of(&rows).contains(&dev.join("projects")));
 
@@ -957,12 +1069,39 @@ mod tests {
             &manual,
             Some(&current),
         );
-        let rows = flatten(&forest, "", &collapsed, &Stats::default());
+        let rows = flatten(&forest, "", &collapsed, &Stats::default(), SearchLoc::Top);
         let paths = paths_of(&rows);
         assert!(paths.contains(&dev.join("projects/other")), "{paths:?}");
         assert!(paths.contains(&dev.join("projects/cdm/src")), "{paths:?}");
         assert!(!paths.contains(&dev.join("projects/other/x")), "{paths:?}");
         assert!(!paths.contains(&dev.join("tests/ai")), "{paths:?}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn top_search_bubbles_best_match_to_the_top_bottom_keeps_order() {
+        // Two branches with equally good textual matches for "pro"; the
+        // zzz one wins only through frequency. With the prompt on top the
+        // winning branch sorts first (best match right under the root);
+        // with the prompt at the bottom the tree order is untouched.
+        let base = temp_project("ranktop");
+        mkdirs(&base, &["Dev/aaa/protarget", "Dev/zzz/protarget2"]);
+        let scan = scan(&[Root {
+            path: base.join("Dev"),
+            depth: 2,
+        }]);
+        let forest = build_forest(&scan);
+        let mut stats = Stats::new();
+        for _ in 0..20 {
+            stats.record_at(&base.join("Dev/zzz/protarget2"), 100);
+        }
+        fn names(rows: &[Row]) -> Vec<&str> {
+            rows.iter().skip(1).map(|r| r.label.as_str()).collect()
+        }
+        let rows = flatten(&forest, "pro", &HashSet::new(), &stats, SearchLoc::Top);
+        assert_eq!(names(&rows), vec!["zzz", "protarget2", "aaa", "protarget"]);
+        let rows = flatten(&forest, "pro", &HashSet::new(), &stats, SearchLoc::Bottom);
+        assert_eq!(names(&rows), vec!["aaa", "protarget", "zzz", "protarget2"]);
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -977,7 +1116,13 @@ mod tests {
         let forest = build_forest(&scan);
 
         // No history: alphabetical.
-        let rows = flatten(&forest, "", &HashSet::new(), &Stats::default());
+        let rows = flatten(
+            &forest,
+            "",
+            &HashSet::new(),
+            &Stats::default(),
+            SearchLoc::Top,
+        );
         let names: Vec<&str> = rows.iter().skip(1).map(|r| r.label.as_str()).collect();
         assert_eq!(names, vec!["aaa", "bbb", "ccc"]);
 
@@ -987,7 +1132,7 @@ mod tests {
             stats.record_at(&base.join("Dev/bbb"), 100);
         }
         stats.record_at(&base.join("Dev/ccc"), 200);
-        let rows = flatten(&forest, "", &HashSet::new(), &stats);
+        let rows = flatten(&forest, "", &HashSet::new(), &stats, SearchLoc::Top);
         let names: Vec<&str> = rows.iter().skip(1).map(|r| r.label.as_str()).collect();
         assert_eq!(names, vec!["bbb", "ccc", "aaa"]);
         let _ = std::fs::remove_dir_all(&base);
@@ -1017,7 +1162,7 @@ mod tests {
             best_match(&forest, "alp", &stats),
             Some(base.join("Dev/alpine"))
         );
-        let rows = flatten(&forest, "alp", &HashSet::new(), &stats);
+        let rows = flatten(&forest, "alp", &HashSet::new(), &stats, SearchLoc::Top);
         let alpine = rows.iter().find(|r| r.label == "alpine").unwrap();
         let alpha = rows.iter().find(|r| r.label == "alpha").unwrap();
         assert!(

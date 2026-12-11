@@ -57,7 +57,7 @@ impl State {
             &self.collapsed,
             self.current_path.as_deref(),
         );
-        let rows = flatten(forest, &self.query, &collapsed, stats);
+        let rows = flatten(forest, &self.query, &collapsed, stats, ui.search_location);
         if let Some(row) = rows.get(self.selected) {
             self.current_path = Some(row.path.clone());
         }
